@@ -8,13 +8,15 @@ plugins {
 val localProperties = Properties().apply {
     val localPropertiesFile = rootProject.file("local.properties")
     if (localPropertiesFile.exists()) {
-        load(localPropertiesFile.inputStream())
+        localPropertiesFile.inputStream().use { load(it) }
     }
 }
 
-val googleWebClientId: String = localProperties.getProperty("GOOGLE_WEB_CLIENT_ID")
-    ?: System.getenv("GOOGLE_WEB_CLIENT_ID")
-    ?: ""
+val googleWebClientId: String = (
+    localProperties.getProperty("GOOGLE_WEB_CLIENT_ID")
+        ?: System.getenv("GOOGLE_WEB_CLIENT_ID")
+        ?: ""
+).trim().replace("\"", "")
 
 android {
     namespace = "sdn.pancawati.sim"
