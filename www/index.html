@@ -2215,6 +2215,34 @@
     </main>
   </div>
 
+<!-- Saat tombol Google diklik di dalam APK -->
+<script>
+  window.__pwCompleteGoogleAccountLogin = function (data) {
+  // Jika dikirim sebagai string JSON dari evaluateJavascript, parse dulu jika perlu
+  const payload = typeof data === "string" ? JSON.parse(data) : data;
+
+  if (!payload || !payload.success) {
+    console.error("Login Google gagal:", payload && payload.error);
+    return;
+  }
+
+  console.log("Login Google berhasil:", payload);
+  // Lanjutkan alur sesi/akun pengguna di aplikasi web
+};
+
+function handleGoogleButtonClick() {
+  if (
+    window.AndroidGoogleBridge &&
+    typeof window.AndroidGoogleBridge.startGoogleLogin === "function"
+  ) {
+    window.AndroidGoogleBridge.startGoogleLogin();
+  } else {
+    // Fallback jika dibuka di browser biasa (bukan WebView APK)
+    console.log("Menjalankan alur login Google browser standar...");
+  }
+}
+  </script>
+  
 <!-- Bridge Native Android Capacitor (Tombol Back & Ekspor) -->
 <script>
 (function() {
