@@ -1,0 +1,21 @@
+{
+  "appId": "sch.id.sdnpancawati.sim",
+  "appName": "SIM SDN PANCAWATI",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": [
+      "accounts.google.com",
+      "*.googleusercontent.com",
+      "script.google.com",
+      "script.googleusercontent.com",
+      "buku.kemdikbud.go.id"
+    ]
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}
