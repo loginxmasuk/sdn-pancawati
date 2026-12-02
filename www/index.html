@@ -637,6 +637,29 @@
     color: #1e3a8a;
   }
 
+  .pw-login-status {
+    margin-top: 10px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    display: none;
+  }
+
+  .pw-login-status.error {
+    display: block;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+  }
+
+  .pw-login-status.info {
+    display: block;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e3a8a;
+  }
+
   .pw-table {
     width: 100%;
     border-collapse: collapse;
@@ -822,8 +845,10 @@
         <div id="g_id_onload_wrap" style="display:flex;justify-content:center;margin-bottom:8px;"></div>
         <button type="button" class="pw-btn pw-btn-outline" id="btnGoogleLogin" style="width:100%;padding:11px;display:flex;align-items:center;justify-content:center;gap:8px;" onclick="prosesLoginGoogle()">
           <span style="font-weight:900;font-size:1rem;color:#db2777;">G</span>
-          <span>Masuk dengan Google</span>
+          <span id="btnGoogleLoginText">Masuk dengan Google</span>
         </button>
+
+        <div id="pwLoginStatus" class="pw-login-status" role="status" aria-live="polite"></div>
 
         <div id="googleRoleSetupBox" style="display:none;margin-top:12px;padding:12px;background:#f8fafc;border:1px solid var(--pw-border);border-radius:12px;">
           <div style="font-size:0.82rem;font-weight:800;color:var(--pw-primary);margin-bottom:4px;">Lengkapi Peran Akun Google</div>
@@ -2265,10 +2290,12 @@
 
   let activeMadingTab = 'kelas';
   let pendingGoogleProfile = null;
+  let googleLoginTimer = null;
   let activePaketId = null;
   let draftSoal = [];
   let timerInterval = null;
   let jawabanSiswaAktif = {};
+  let sesiUjianAktif = null;
 
   function byId(id) {
     return document.getElementById(id);
@@ -2309,6 +2336,34 @@
     if (!val) return '';
     if (/^https?:\/\/[^\s"'<>]+$/i.test(val)) return val;
     return '';
+  }
+
+  function setLoginStatus(msg, type) {
+    const el = byId('pwLoginStatus');
+    if (!el) return;
+    if (!msg) {
+      el.className = 'pw-login-status';
+      el.textContent = '';
+      return;
+    }
+    el.className = 'pw-login-status ' + (type === 'error' ? 'error' : 'info');
+    el.textContent = msg;
+  }
+
+  function resetGoogleButtonLoading() {
+    if (googleLoginTimer) {
+      clearTimeout(googleLoginTimer);
+      googleLoginTimer = null;
+    }
+    const btn = byId('btnGoogleLogin');
+    const txt = byId('btnGoogleLoginText');
+    if (btn) btn.disabled = false;
+    if (txt) txt.textContent = 'Masuk dengan Google';
+  }
+
+  function isHttpOrHttpsOrigin() {
+    const proto = (window.location && window.location.protocol) || '';
+    return proto === 'http:' || proto === 'https:';
   }
 
   function fallbackDigestHex(inputStr) {
@@ -2532,9 +2587,15 @@
   }
 
   function completeGoogleAccountLogin(email, nama, picture) {
+    resetGoogleButtonLoading();
     const cleanEmail = (email || '').trim().toLowerCase();
     const cleanName = (nama || cleanEmail || '').trim();
-    if (!cleanEmail) return;
+    if (!cleanEmail) {
+      setLoginStatus('Akun Google tidak mengembalikan alamat email yang valid.', 'error');
+      return;
+    }
+
+    setLoginStatus('');
 
     if (cleanEmail === PRIMARY_ADMIN_EMAIL) {
       const sessionData = {
@@ -2605,52 +2666,106 @@
     if (setupBox) setupBox.style.display = 'block';
     window.__pwSyncGoogleKelasVisibility();
   }
+  window.__pwCompleteGoogleAccountLogin = completeGoogleAccountLogin;
 
   function initGoogleIdentityServices() {
+    if (!isHttpOrHttpsOrigin()) return false;
     const clientId = getConfiguredGoogleClientId();
-    if (!window.google || !window.google.accounts || !window.google.accounts.id) return false;
+    if (!clientId || !window.google || !window.google.accounts || !window.google.accounts.id) return false;
 
-    window.google.accounts.id.initialize({
-      client_id: clientId,
-      callback: handleGoogleCredentialResponse,
-      auto_select: false,
-      cancel_on_tap_outside: true
-    });
-
-    const wrap = byId('g_id_onload_wrap');
-    if (wrap) {
-      wrap.innerHTML = '';
-      window.google.accounts.id.renderButton(wrap, {
-        theme: 'outline',
-        size: 'large',
-        width: 340,
-        text: 'signin_with',
-        shape: 'rectangular',
-        logo_alignment: 'left'
+    try {
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: handleGoogleCredentialResponse,
+        auto_select: false,
+        cancel_on_tap_outside: true
       });
+
+      const wrap = byId('g_id_onload_wrap');
+      if (wrap) {
+        wrap.innerHTML = '';
+        window.google.accounts.id.renderButton(wrap, {
+          theme: 'outline',
+          size: 'large',
+          width: 340,
+          text: 'signin_with',
+          shape: 'rectangular',
+          logo_alignment: 'left'
+        });
+      }
+      return true;
+    } catch (_) {
+      return false;
     }
-    return true;
   }
 
   function handleGoogleCredentialResponse(response) {
+    resetGoogleButtonLoading();
     if (!response || !response.credential) {
-      alert('Gagal menerima token autentikasi dari akun Google.');
+      setLoginStatus('Gagal menerima token autentikasi dari akun Google.', 'error');
       return;
     }
     const payload = decodeJwtPayload(response.credential);
     if (!payload || !payload.email) {
-      alert('Data profil Google tidak valid.');
+      setLoginStatus('Data profil akun Google tidak valid.', 'error');
       return;
     }
     completeGoogleAccountLogin(payload.email, payload.name || payload.email, payload.picture || '');
   }
 
   window.prosesLoginGoogle = function() {
-    const initialized = initGoogleIdentityServices();
-    if (!initialized) {
-      alert('Memuat layanan Google Identity Services... Pastikan perangkat terhubung ke internet dan Client ID Google sudah valid.');
+    setLoginStatus('');
+
+    // Jika tersedia bridge native Android Google Sign-In, gunakan jalur native agar tidak membuka browser Error 400
+    if (typeof window.AndroidGoogleAuth === 'object' && typeof window.AndroidGoogleAuth.signIn === 'function') {
+      const btn = byId('btnGoogleLogin');
+      const txt = byId('btnGoogleLoginText');
+      if (btn) btn.disabled = true;
+      if (txt) txt.textContent = 'Menghubungkan ke Google...';
+      try {
+        window.AndroidGoogleAuth.signIn();
+        return;
+      } catch (err) {
+        resetGoogleButtonLoading();
+        setLoginStatus('Gagal memanggil layanan Google native di perangkat.', 'error');
+        return;
+      }
+    }
+
+    if (!isHttpOrHttpsOrigin()) {
+      resetGoogleButtonLoading();
+      setLoginStatus(
+        'Login Google berbasis web (GSI/OAuth) tidak dapat dijalankan langsung dari skema lokal (' +
+        (window.location.protocol || 'file://') +
+        ') di dalam APK karena memicu Error 400 pada browser. Gunakan form "Masuk Akun" di atas atau hubungkan autentikasi Google native Android.',
+        'error'
+      );
       return;
     }
+
+    const btn = byId('btnGoogleLogin');
+    const txt = byId('btnGoogleLoginText');
+    if (btn) btn.disabled = true;
+    if (txt) txt.textContent = 'Menghubungkan ke Google...';
+
+    googleLoginTimer = setTimeout(function() {
+      resetGoogleButtonLoading();
+      setLoginStatus(
+        'Proses login Google melebihi batas waktu atau mengalami Error 400. Pastikan Client ID & Authorized JavaScript origins di Google Cloud Console sesuai dengan alamat aplikasi.',
+        'error'
+      );
+    }, 9000);
+
+    const initialized = initGoogleIdentityServices();
+    if (!initialized) {
+      resetGoogleButtonLoading();
+      setLoginStatus(
+        'Layanan Google Identity Services belum siap. Pastikan koneksi internet aktif dan Client ID di Panel Admin sudah sesuai.',
+        'error'
+      );
+      return;
+    }
+
     try {
       window.google.accounts.id.prompt(function(notification) {
         if ((notification.isNotDisplayed() || notification.isSkippedMoment()) && window.google.accounts.oauth2) {
@@ -2658,7 +2773,13 @@
             client_id: getConfiguredGoogleClientId(),
             scope: 'email profile openid',
             callback: function(tokenResponse) {
+              resetGoogleButtonLoading();
+              if (tokenResponse && tokenResponse.error) {
+                setLoginStatus('Google OAuth menolak permintaan (' + tokenResponse.error + '). Periksa Origin & Client ID di Google Cloud Console.', 'error');
+                return;
+              }
               if (tokenResponse && tokenResponse.access_token) {
+                setLoginStatus('Mengambil data profil akun Google...', 'info');
                 fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
                   headers: { Authorization: 'Bearer ' + tokenResponse.access_token }
                 })
@@ -2667,18 +2788,30 @@
                   if (userInfo && userInfo.email) {
                     completeGoogleAccountLogin(userInfo.email, userInfo.name || userInfo.email, userInfo.picture || '');
                   } else {
-                    alert('Gagal mengambil profil dari akun Google.');
+                    setLoginStatus('Gagal mengambil profil dari akun Google.', 'error');
                   }
                 })
-                .catch(() => alert('Gagal mengambil profil dari akun Google.'));
+                .catch(() => {
+                  setLoginStatus('Gagal mengambil profil dari akun Google.', 'error');
+                });
+              } else {
+                setLoginStatus('Login Google dibatalkan atau tidak mengembalikan token akses.', 'error');
               }
+            },
+            error_callback: function(oauthErr) {
+              resetGoogleButtonLoading();
+              const detail = (oauthErr && (oauthErr.message || oauthErr.type)) ? ' (' + (oauthErr.message || oauthErr.type) + ')' : '';
+              setLoginStatus('Gagal membuka login Google OAuth / Error 400' + detail + '. Periksa konfigurasi di Google Cloud Console.', 'error');
             }
           });
           tokenClient.requestAccessToken({ prompt: 'select_account' });
+        } else if (notification.isDismissedMoment && notification.isDismissedMoment()) {
+          resetGoogleButtonLoading();
         }
       });
     } catch (err) {
-      alert('Gagal membuka jendela autentikasi Google. Periksa Origin URL dan Client ID di Google Cloud Console.');
+      resetGoogleButtonLoading();
+      setLoginStatus('Gagal membuka jendela autentikasi Google. Periksa Origin URL dan Client ID di Google Cloud Console.', 'error');
     }
   };
 
@@ -2710,6 +2843,7 @@
 
     pendingGoogleProfile = null;
     if (byId('googleRoleSetupBox')) byId('googleRoleSetupBox').style.display = 'none';
+    setLoginStatus('');
     safeStorageSet(STORAGE_KEYS.session, sessionData);
     kirimKeAppsScript('loginGoogle', sessionData);
     terapkanStatusLogin(true, sessionData);
@@ -2935,6 +3069,8 @@
     const sambutan = byId('berandaSambutan');
 
     if (isLoggedIn && userObj) {
+      resetGoogleButtonLoading();
+      setLoginStatus('');
       if (loginScreen) loginScreen.style.display = 'none';
       if (appShell) {
         appShell.style.display = 'block';
@@ -2999,6 +3135,7 @@
     if (tabReg) tabReg.classList.toggle('active', isReg);
     if (paneLogin) paneLogin.style.display = isReg ? 'none' : 'block';
     if (paneReg) paneReg.style.display = isReg ? 'block' : 'none';
+    setLoginStatus('');
   };
 
   window.daftarSiswaBaru = async function() {
@@ -3206,6 +3343,7 @@
   window.logoutSIM = function() {
     try { localStorage.removeItem(STORAGE_KEYS.session); } catch (e) {}
     if (timerInterval) clearInterval(timerInterval);
+    sesiUjianAktif = null;
     const passEl = byId('loginPass');
     if (passEl) passEl.value = '';
     terapkanStatusLogin(false, null);
@@ -4890,7 +5028,7 @@
         customInp.value = '';
       }
     }
-    updateBelajarPengampuInfo();
+    window.__pwUpdateBelajarPengampuInfo();
   }
 
   function getSelectedBelajarMapel() {
@@ -4898,104 +5036,128 @@
     const customInp = byId('belajarMapelCustom');
     if (!sel) return '';
     if (sel.value === '__CUSTOM__') {
-      return (customInp && customInp.value ? customInp.value.trim() : '');
+      return (customInp && customInp.value ? customInp.value.trim() : '') || 'Mata Pelajaran Kustom';
     }
-    return sel.value.trim();
+    return sel.value || '';
   }
-
-  function updateBelajarPengampuInfo() {
-    const infoEl = byId('belajarGuruPengampuInfo');
-    if (!infoEl) return;
-    const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
-    const kelasEl = byId('belajarKelas');
-    const targetKelas = (perms.wali && sess.kelas) ? sess.kelas : (kelasEl ? kelasEl.value : 'Kelas 1');
-    const mapelNama = getSelectedBelajarMapel() || '-';
-    const pengampu = cariPengampuKelas(targetKelas);
-    const namaGuru = (perms.wali && sess.username)
-      ? sess.username
-      : (pengampu ? pengampu.nama : (sess.username || 'Guru Kelas'));
-
-    infoEl.innerHTML = '<strong>Guru Pengampu / Pembuat:</strong> ' + escapeHtml(namaGuru) +
-      ' (' + escapeHtml(targetKelas) + ') • <strong>Mapel:</strong> ' + escapeHtml(mapelNama);
-  }
-  window.__pwUpdateBelajarPengampuInfo = updateBelajarPengampuInfo;
 
   window.__pwSyncMapelByKelas = function() {
     const kelasEl = byId('belajarKelas');
-    const currentVal = getSelectedBelajarMapel();
-    populateBelajarMapelDropdown(kelasEl ? kelasEl.value : 'Kelas 1', currentVal);
+    const kelasVal = kelasEl ? kelasEl.value : 'Kelas 1';
+    populateBelajarMapelDropdown(kelasVal, getSelectedBelajarMapel());
   };
 
   window.__pwOnMapelSelectChange = function() {
     const sel = byId('belajarMapelSelect');
     const customInp = byId('belajarMapelCustom');
-    if (sel && customInp) {
-      if (sel.value === '__CUSTOM__') {
+    if (!sel) return;
+    if (sel.value === '__CUSTOM__') {
+      if (customInp) {
         customInp.style.display = 'block';
         customInp.focus();
-      } else {
-        customInp.style.display = 'none';
       }
+    } else if (customInp) {
+      customInp.style.display = 'none';
+      customInp.value = '';
     }
-    updateBelajarPengampuInfo();
+    window.__pwUpdateBelajarPengampuInfo();
   };
 
-  window.__pwOnBelajarFotoLoaded = function() {
-    const flagEl = byId('belajarHapusFotoFlag');
-    if (flagEl) flagEl.value = '0';
+  window.__pwUpdateBelajarPengampuInfo = function() {
+    const infoEl = byId('belajarGuruPengampuInfo');
+    if (!infoEl) return;
+    const sess = safeStorageGet(STORAGE_KEYS.session, {});
+    const perms = getPermissions(sess);
+    const kelasVal = (byId('belajarKelas') && byId('belajarKelas').value) || 'Kelas 1';
+    const mapelVal = getSelectedBelajarMapel();
+    const wali = cariPengampuKelas(kelasVal);
+
+    let pengampuText = '';
+    if (perms.wali) {
+      pengampuText = (sess.username || 'Wali Kelas') + ' (Wali Kelas ' + kelasVal + ')';
+    } else if (perms.mainAdmin) {
+      pengampuText = wali
+        ? (wali.nama + ' — ' + wali.jabatan + ' (Diinput/Dikelola oleh Admin Utama)')
+        : ('Admin Utama (' + (sess.username || 'SDN PANCAWATI') + ')');
+    } else {
+      pengampuText = sess.username || 'Guru / Pengajar';
+    }
+
+    infoEl.innerHTML = '<strong>Guru / Pengampu:</strong> ' + escapeHtml(pengampuText) +
+      ' • <strong>Mata Pelajaran:</strong> ' + escapeHtml(mapelVal || '-');
+  };
+
+  window.__pwOnBelajarFotoLoaded = function(compressedDataUrl) {
+    if (!compressedDataUrl) return;
+    byId('belajarFotoBase64').value = compressedDataUrl;
+    byId('belajarHapusFotoFlag').value = '0';
+    const prev = byId('belajarFotoPreview');
+    const wrap = byId('belajarFotoPreviewWrap');
+    if (prev) {
+      prev.src = compressedDataUrl;
+      prev.style.display = 'block';
+    }
+    if (wrap) wrap.style.display = 'block';
   };
 
   window.hapusFotoBelajarForm = function() {
-    const fotoHid = byId('belajarFotoBase64');
+    byId('belajarFotoBase64').value = '';
+    byId('belajarHapusFotoFlag').value = '1';
     const fileInp = byId('belajarFotoFile');
-    const prevImg = byId('belajarFotoPreview');
-    const prevWrap = byId('belajarFotoPreviewWrap');
-    const flagEl = byId('belajarHapusFotoFlag');
-    if (fotoHid) fotoHid.value = '';
     if (fileInp) fileInp.value = '';
-    if (prevImg) prevImg.src = '';
-    if (prevWrap) prevWrap.style.display = 'none';
-    if (flagEl) flagEl.value = '1';
+    const prev = byId('belajarFotoPreview');
+    const wrap = byId('belajarFotoPreviewWrap');
+    if (prev) {
+      prev.src = '';
+      prev.style.display = 'none';
+    }
+    if (wrap) wrap.style.display = 'none';
   };
+
+  function canManageBelajarItem(userObj, item) {
+    if (!userObj || !item) return false;
+    const perms = getPermissions(userObj);
+    if (perms.canManageBelajarAll) return true;
+    if (perms.canManageBelajarClass) {
+      return item.kelas === (userObj.kelas || 'Kelas 1');
+    }
+    return false;
+  }
 
   function renderBelajarByRole(userObj) {
     const sess = userObj || safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
     const formBox = byId('belajarFormBox');
     const hakInfo = byId('belajarHakInfo');
-    const kelasSel = byId('belajarKelas');
+    const kelasEl = byId('belajarKelas');
 
-    const canManage = perms.canManageBelajarAll || perms.canManageBelajarClass;
+    const canCreateEdit = perms.canManageBelajarAll || perms.canManageBelajarClass;
+    if (formBox) {
+      formBox.style.display = canCreateEdit ? 'block' : 'none';
+    }
 
     if (hakInfo) {
       if (perms.canManageBelajarAll) {
-        hakInfo.textContent = 'Kontrol Penuh Admin Utama: mengelola (tambah, edit, hapus) materi & dokumentasi belajar seluruh kelas sesuai struktur mata pelajaran SDN.';
+        hakInfo.textContent = 'Akses Admin Utama: kontrol penuh (tambah, edit, hapus) seluruh materi belajar daring semua kelas.';
       } else if (perms.canManageBelajarClass) {
-        hakInfo.textContent = 'Kontrol Wali Kelas (' + (sess.kelas || 'Kelas 1') + '): mengelola (tambah, edit, hapus) materi & dokumentasi belajar khusus kelas Anda.';
+        hakInfo.textContent = 'Akses Wali Kelas (' + (sess.kelas || 'Kelas 1') + '): tambah, edit, dan hapus materi belajar daring khusus untuk ' + (sess.kelas || 'Kelas 1') + '.';
       } else if (sess.role === 'Siswa') {
-        hakInfo.textContent = 'Akses Siswa (' + (sess.kelas || 'Kelas 1') + '): melihat materi dan dokumentasi belajar daring untuk kelas Anda.';
+        hakInfo.textContent = 'Akses Siswa (' + (sess.kelas || 'Kelas 1') + '): melihat materi belajar daring khusus untuk ' + (sess.kelas || 'Kelas 1') + '.';
       } else {
-        hakInfo.textContent = 'Akses ' + (sess.role || 'Pengguna') + ': melihat daftar materi ruang belajar daring.';
+        hakInfo.textContent = 'Materi ringkasan pelajaran dan latihan mandiri siswa Kelas 1–6.';
       }
     }
 
-    if (formBox) {
-      formBox.style.display = canManage ? 'block' : 'none';
-    }
-    if (kelasSel) {
+    if (kelasEl) {
       if (perms.wali && sess.kelas) {
-        kelasSel.value = sess.kelas;
-        kelasSel.disabled = true;
+        kelasEl.value = sess.kelas;
+        kelasEl.disabled = true;
       } else {
-        kelasSel.disabled = false;
+        kelasEl.disabled = false;
       }
     }
 
-    const activeKelas = (perms.wali && sess.kelas) ? sess.kelas : (kelasSel ? kelasSel.value : 'Kelas 1');
-    const currentSelected = getSelectedBelajarMapel();
-    populateBelajarMapelDropdown(activeKelas, currentSelected);
-
+    populateBelajarMapelDropdown(kelasEl ? kelasEl.value : 'Kelas 1', getSelectedBelajarMapel());
     renderMateriBelajar();
   }
 
@@ -5003,114 +5165,94 @@
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
     if (!perms.canManageBelajarAll && !perms.canManageBelajarClass) {
-      alert('Hanya Admin Utama atau Wali Kelas yang dapat menyimpan materi belajar.');
+      alert('Anda tidak memiliki izin menambah atau mengubah materi belajar daring.');
       return;
     }
 
     const editId = byId('belajarEditId').value;
-    const kelas = (perms.wali && sess.kelas) ? sess.kelas : byId('belajarKelas').value;
+    const kelas = perms.wali && sess.kelas ? sess.kelas : byId('belajarKelas').value;
     const mapel = getSelectedBelajarMapel();
     const topik = byId('belajarTopik').value.trim();
     const konten = byId('belajarKonten').value.trim();
-    const fotoBaru = (byId('belajarFotoBase64')?.value || '').trim();
-    const hapusFoto = (byId('belajarHapusFotoFlag')?.value || '0') === '1';
+    const fotoInputVal = byId('belajarFotoBase64').value;
+    const hapusFoto = byId('belajarHapusFotoFlag').value === '1';
 
-    if (!mapel) {
-      alert('Pilih atau isi nama mata pelajaran terlebih dahulu.');
-      return;
-    }
-    if (!topik || !konten) {
-      alert('Lengkapi topik dan ringkasan materi belajar.');
+    if (!mapel || !topik || !konten) {
+      alert('Lengkapi mata pelajaran, topik, dan ringkasan materi.');
       return;
     }
 
-    const pengampu = cariPengampuKelas(kelas);
-    const guruPengampu = (perms.wali && sess.username)
-      ? sess.username
-      : (pengampu ? pengampu.nama : (sess.username || 'Guru SDN Pancawati'));
+    const wali = cariPengampuKelas(kelas);
+    const pengampuFinal = perms.wali
+      ? ((sess.username || 'Wali Kelas') + ' (Wali Kelas ' + kelas + ')')
+      : (wali ? (wali.nama + ' — ' + wali.jabatan) : (sess.username || 'Admin Utama'));
 
     const list = safeStorageGet(STORAGE_KEYS.belajar, []);
-    let savedRecord = null;
-
     if (editId) {
       const idx = list.findIndex(m => String(m.id) === String(editId));
-      if (idx !== -1) {
-        if (!perms.canManageBelajarAll && list[idx].kelas !== sess.kelas) {
-          alert('Anda hanya dapat mengedit materi untuk kelas Anda sendiri.');
-          return;
-        }
-        list[idx].kelas = kelas;
-        list[idx].mapel = mapel;
-        list[idx].topik = topik;
-        list[idx].konten = konten;
-        if (!list[idx].guruPengampu) list[idx].guruPengampu = guruPengampu;
-        if (fotoBaru) {
-          list[idx].foto = fotoBaru;
-        } else if (hapusFoto) {
-          list[idx].foto = '';
-        }
-        savedRecord = list[idx];
+      if (idx === -1 || !canManageBelajarItem(sess, list[idx])) {
+        alert('Anda tidak berhak mengubah materi ini.');
+        return;
+      }
+      list[idx].kelas = kelas;
+      list[idx].mapel = mapel;
+      list[idx].topik = topik;
+      list[idx].konten = konten;
+      list[idx].pengampu = list[idx].pengampu || pengampuFinal;
+      if (fotoInputVal) {
+        list[idx].foto = fotoInputVal;
+      } else if (hapusFoto) {
+        list[idx].foto = '';
       }
     } else {
-      savedRecord = {
+      list.unshift({
         id: Date.now(),
-        kelas: kelas,
-        mapel: mapel,
-        topik: topik,
-        konten: konten,
-        foto: fotoBaru,
-        guruPengampu: guruPengampu,
-        author: sess.username || 'Guru',
-        waktu: new Date().toLocaleDateString('id-ID')
-      };
-      list.unshift(savedRecord);
+        kelas,
+        mapel,
+        topik,
+        konten,
+        foto: fotoInputVal || '',
+        pengampu: pengampuFinal,
+        authorName: sess.username || 'Pengajar',
+        waktu: new Date().toLocaleString('id-ID')
+      });
     }
 
     if (!safeStorageSet(STORAGE_KEYS.belajar, list)) {
-      alert('Penyimpanan penuh. Coba gunakan ukuran foto dokumentasi yang lebih kecil atau hapus materi lama.');
+      alert('Penyimpanan penuh. Coba unggah foto materi dengan ukuran lebih kecil.');
       return;
     }
-    kirimKeAppsScript('simpanMateriBelajar', savedRecord || list);
+    kirimKeAppsScript('simpanMateriBelajar', list);
     batalEditMateriBelajar();
     renderMateriBelajar();
   };
 
   window.mulaiEditMateriBelajar = function(id) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
     const list = safeStorageGet(STORAGE_KEYS.belajar, []);
     const item = list.find(m => Number(m.id) === Number(id));
-    if (!item) return;
-
-    const canEdit = perms.canManageBelajarAll || (perms.canManageBelajarClass && item.kelas === sess.kelas);
-    if (!canEdit) {
-      alert('Anda tidak memiliki izin mengedit materi belajar ini.');
+    if (!item || !canManageBelajarItem(sess, item)) {
+      alert('Anda tidak berhak mengedit materi ini.');
       return;
     }
-
     byId('belajarEditId').value = item.id;
-    byId('belajarKelas').value = item.kelas || 'Kelas 1';
-    populateBelajarMapelDropdown(item.kelas || 'Kelas 1', item.mapel || '');
-    byId('belajarTopik').value = item.topik || '';
-    byId('belajarKonten').value = item.konten || '';
-
+    byId('belajarKelas').value = item.kelas;
+    populateBelajarMapelDropdown(item.kelas, item.mapel);
+    byId('belajarTopik').value = item.topik;
+    byId('belajarKonten').value = item.konten;
+    byId('belajarFotoBase64').value = item.foto || '';
+    byId('belajarHapusFotoFlag').value = '0';
     const safeFoto = sanitizeImageSrc(item.foto);
-    const fotoHid = byId('belajarFotoBase64');
-    const prevImg = byId('belajarFotoPreview');
-    const prevWrap = byId('belajarFotoPreviewWrap');
-    const flagEl = byId('belajarHapusFotoFlag');
-    if (flagEl) flagEl.value = '0';
-
-    if (safeFoto) {
-      if (fotoHid) fotoHid.value = safeFoto;
-      if (prevImg) prevImg.src = safeFoto;
-      if (prevWrap) prevWrap.style.display = 'block';
-    } else {
-      if (fotoHid) fotoHid.value = '';
-      if (prevImg) prevImg.src = '';
-      if (prevWrap) prevWrap.style.display = 'none';
+    const prev = byId('belajarFotoPreview');
+    const wrap = byId('belajarFotoPreviewWrap');
+    if (safeFoto && prev && wrap) {
+      prev.src = safeFoto;
+      prev.style.display = 'block';
+      wrap.style.display = 'block';
+    } else if (wrap) {
+      wrap.style.display = 'none';
     }
-
+    window.__pwUpdateBelajarPengampuInfo();
     byId('btnSimpanBelajar').textContent = 'Simpan Perubahan Materi';
     byId('btnBatalEditBelajar').style.display = 'inline-flex';
   };
@@ -5121,28 +5263,33 @@
     byId('belajarEditId').value = '';
     byId('belajarTopik').value = '';
     byId('belajarKonten').value = '';
-    hapusFotoBelajarForm();
-    const flagEl = byId('belajarHapusFotoFlag');
-    if (flagEl) flagEl.value = '0';
+    byId('belajarFotoBase64').value = '';
+    byId('belajarHapusFotoFlag').value = '0';
+    const fileInp = byId('belajarFotoFile');
+    if (fileInp) fileInp.value = '';
+    const prev = byId('belajarFotoPreview');
+    const wrap = byId('belajarFotoPreviewWrap');
+    if (prev) {
+      prev.src = '';
+      prev.style.display = 'none';
+    }
+    if (wrap) wrap.style.display = 'none';
+    if (perms.wali && sess.kelas && byId('belajarKelas')) {
+      byId('belajarKelas').value = sess.kelas;
+    }
+    populateBelajarMapelDropdown((byId('belajarKelas') && byId('belajarKelas').value) || 'Kelas 1', '');
     byId('btnSimpanBelajar').textContent = 'Simpan Materi Belajar';
     byId('btnBatalEditBelajar').style.display = 'none';
-    const defaultKelas = (perms.wali && sess.kelas) ? sess.kelas : (byId('belajarKelas')?.value || 'Kelas 1');
-    populateBelajarMapelDropdown(defaultKelas, '');
   };
 
   window.hapusMateriBelajar = function(id) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
     const list = safeStorageGet(STORAGE_KEYS.belajar, []);
     const item = list.find(m => Number(m.id) === Number(id));
-    if (!item) return;
-
-    const canDelete = perms.canManageBelajarAll || (perms.canManageBelajarClass && item.kelas === sess.kelas);
-    if (!canDelete) {
-      alert('Anda tidak memiliki izin menghapus materi belajar ini.');
+    if (!item || !canManageBelajarItem(sess, item)) {
+      alert('Anda tidak berhak menghapus materi ini.');
       return;
     }
-
     const next = list.filter(m => Number(m.id) !== Number(id));
     safeStorageSet(STORAGE_KEYS.belajar, next);
     kirimKeAppsScript('simpanMateriBelajar', next);
@@ -5153,70 +5300,39 @@
     const el = byId('listMateriBelajar');
     if (!el) return;
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
+    let list = safeStorageGet(STORAGE_KEYS.belajar, []);
 
-    let list = safeStorageGet(STORAGE_KEYS.belajar, null);
-    if (!Array.isArray(list)) {
-      list = [
-        {
-          id: 1,
-          kelas: 'Kelas 6',
-          mapel: 'Matematika',
-          topik: 'Bangun Ruang & Volume Kubus/Balok',
-          konten: 'Pelajari rumus volume kubus (s × s × s) dan balok (p × l × t) kemudian kerjakan latihan soal di menu Ulangan & Ujian.',
-          foto: '',
-          guruPengampu: 'Hendra Wijaya, S.Pd.',
-          author: 'Wali Kelas 6',
-          waktu: 'Hari Ini'
-        },
-        {
-          id: 2,
-          kelas: 'Kelas 1',
-          mapel: 'Bahasa Indonesia',
-          topik: 'Membaca Nyaring & Mengenal Suku Kata',
-          konten: 'Latihan membaca kata sederhana bersama orang tua di rumah menggunakan buku pendamping.',
-          foto: '',
-          guruPengampu: 'Ratna Sari, S.Pd.',
-          author: 'Wali Kelas 1',
-          waktu: 'Hari Ini'
-        }
-      ];
-      safeStorageSet(STORAGE_KEYS.belajar, list);
-    }
-
-    if (sess.role === 'Siswa' && sess.kelas) {
-      list = list.filter(m => (m.kelas || 'Kelas 1') === sess.kelas);
+    if (sess && sess.role === 'Siswa' && sess.kelas) {
+      list = list.filter(m => m.kelas === sess.kelas);
     }
 
     if (list.length === 0) {
-      el.innerHTML = '<div class="pw-subtext">Belum ada materi belajar daring untuk kelas ini.</div>';
+      el.innerHTML = '<div class="pw-subtext">Belum ada materi belajar daring yang dipublikasikan.</div>';
       return;
     }
-
     el.innerHTML = list.map(m => {
-      const canModify = perms.canManageBelajarAll || (perms.canManageBelajarClass && m.kelas === sess.kelas);
+      const canManage = canManageBelajarItem(sess, m);
       const safeFoto = sanitizeImageSrc(m.foto);
-      const namaPengampu = m.guruPengampu || m.author || 'Guru SDN Pancawati';
+      const pengampuDisplay = m.pengampu || m.authorName || 'Guru / Pengajar';
       return `
         <div class="pw-feed-box">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
             <div>
-              <span class="pw-pill pw-pill-role">${escapeHtml(m.kelas || 'Umum')}</span>
-              <span class="pw-pill pw-pill-esai">${escapeHtml(m.mapel)}</span>
-              <strong style="margin-left:4px;">${escapeHtml(m.topik)}</strong>
+              <span class="pw-pill pw-pill-esai">${escapeHtml(m.kelas)}</span>
+              <strong>${escapeHtml(m.mapel)} — ${escapeHtml(m.topik)}</strong>
             </div>
-            ${canModify ? `
+            ${canManage ? `
               <div style="display:flex;gap:6px;">
                 <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" onclick="mulaiEditMateriBelajar(${m.id})">Edit</button>
                 <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusMateriBelajar(${m.id})">Hapus</button>
               </div>
             ` : ''}
           </div>
-          <div style="font-size:0.78rem;color:var(--pw-muted);margin:4px 0 6px;">Pengampu: <strong>${escapeHtml(namaPengampu)}</strong> • ${escapeHtml(m.waktu || '')}</div>
-          <div style="font-size:0.88rem;white-space:pre-line;">${escapeHtml(m.konten)}</div>
+          <div style="font-size:0.76rem;color:var(--pw-muted);margin:3px 0 6px;">Pengampu: <strong>${escapeHtml(pengampuDisplay)}</strong> • ${escapeHtml(m.waktu || '')}</div>
+          <div style="font-size:0.88rem;">${escapeHtml(m.konten)}</div>
           ${safeFoto ? `
             <div style="margin-top:8px;">
-              <img src="${safeFoto}" class="pw-img-preview" style="max-height:240px;" alt="Dokumentasi Materi ${escapeHtml(m.topik)}">
+              <img src="${safeFoto}" class="pw-img-preview" style="max-height:220px;margin-top:0;" alt="Dokumentasi Materi ${escapeHtml(m.topik)}">
             </div>
           ` : ''}
         </div>
@@ -5233,120 +5349,104 @@
       {
         id: 501,
         kode: 'PERPUS-001',
-        judul: 'Aku Suka Membaca & Mengenal Huruf',
-        penulis: 'Tim Literasi Kemendikbudristek',
+        judul: 'Aku Bisa Membaca & Mengenal Huruf',
+        penulis: 'Tim Literasi SDN Pancawati',
         kategori: 'Buku Pelajaran',
         kelas: 'Kelas 1',
-        stok: 'Tersedia Digital & 15 Eksemplar',
-        tautanUrl: 'https://buku.kemdikbud.go.id/',
+        stok: 'Tersedia Digital & 12 Eksemplar',
+        url: '',
         sampul: '',
-        isiBacaan: 'Bab 1: Mengenal Huruf Vokal dan Konsonan.\nHuruf vokal terdiri dari a, i, u, e, o. Mari berlatih membaca bersama guru dan orang tua: ba-ca, bu-ku, bo-la, bi-ru.\n\nBab 2: Membaca Kalimat Sederhana.\n"Budi membaca buku baru di perpustakaan sekolah bersama Siti." Kegiatan membaca setiap pagi melatih ketelitian dan menambah kosakata baru.',
-        dibacaCount: 12,
-        diunggahOleh: 'Admin Utama'
+        isi: 'Bab 1: Mengenal Huruf Vokal (A, I, U, E, O) dan Konsonan.\n\nBacalah perlahan bersama guru atau orang tua di rumah:\n- A - P - E - L -> Apel\n- B - U - K - U -> Buku\n- M - E - J - A -> Meja\n\nLatihan: Sebutkan 3 benda di sekitar rumahmu yang berawalan huruf S!'
       },
       {
         id: 502,
         kode: 'PERPUS-002',
-        judul: 'Legenda Situ Gunung & Cerita Rakyat Jawa Barat',
-        penulis: 'Balai Bahasa Jawa Barat',
+        judul: 'Asal Usul Situ & Kearifan Lokal Sunda',
+        penulis: 'Dinas Pendidikan & Budaya Lokal',
         kategori: 'Budaya & Muatan Lokal',
-        kelas: 'Semua Kelas',
+        kelas: 'Kelas 4',
         stok: 'Tersedia Digital & 8 Eksemplar',
-        tautanUrl: '',
+        url: '',
         sampul: '',
-        isiBacaan: 'Ringkasan Cerita:\nDi kaki Gunung Gede Pangrango, hiduplah masyarakat yang menjunjung tinggi gotong royong, menjaga kelestarian mata air, dan menghormati alam sekitar.\n\nPesan Moral:\n1. Menjaga kelestarian hutan dan sumber air bersih adalah tanggung jawab bersama.\n2. Kejujuran dan kerja keras membawa ketenteraman bagi seluruh warga desa.',
-        dibacaCount: 19,
-        diunggahOleh: 'Dewi Lestari, S.Pd.'
+        isi: 'Cerita rakyat mengajarkan kita untuk saling menghormati alam, menjaga kebersihan air, dan tidak bersikap sombong.\n\nPesan Moral:\nAlam yang kita jaga akan memberi manfaat bagi kehidupan bersama. Biasakan membuang sampah pada tempatnya dan merawat tanaman di sekitar sekolah.'
       },
       {
         id: 503,
         kode: 'PERPUS-003',
-        judul: 'Ensiklopedia Sains Anak: Energi, Air & Tata Surya',
-        penulis: 'Pustaka Sains Nusantara',
+        judul: 'Siklus Air & Menjaga Bumi Kita',
+        penulis: 'Pusat Kurikulum & Perbukuan',
         kategori: 'Ensiklopedia & Sains',
         kelas: 'Kelas 5',
         stok: 'Tersedia Digital & 10 Eksemplar',
-        tautanUrl: 'https://buku.kemdikbud.go.id/',
+        url: '',
         sampul: '',
-        isiBacaan: 'Bagian 1: Siklus Air di Bumi.\nAir laut menguap karena panas matahari (evaporasi), membentuk awan (kondensasi), lalu turun kembali sebagai hujan (presipitasi).\n\nBagian 2: Sumber Energi Terbarukan.\nEnergi matahari, angin, dan air dapat diubah menjadi energi listrik yang ramah lingkungan untuk kehidupan sehari-hari.',
-        dibacaCount: 15,
-        diunggahOleh: 'Hendra Wijaya, S.Pd.'
+        isi: 'Air di bumi terus berputar melalui proses penguapan (evaporasi), pembentukan awan (kondensasi), dan turunnya hujan (presipitasi).\n\nMengapa kita perlu menghemat air?\nKarena air bersih adalah sumber kehidupan bagi manusia, hewan, dan tumbuhan. Matikan keran setelah digunakan dan tanam pohon untuk menyerap air hujan.'
       },
       {
         id: 504,
         kode: 'PERPUS-004',
-        judul: 'Matematika Ceria: Pecahan, Bangun Ruang & Pengukuran',
-        penulis: 'Tim Guru SDN Pancawati',
-        kategori: 'Buku Pelajaran',
-        kelas: 'Kelas 6',
-        stok: 'Tersedia Digital & 20 Eksemplar',
-        tautanUrl: '',
+        judul: 'Kisah Semut dan Merpati yang Tolong-Menolong',
+        penulis: 'Sanggar Cerita Anak Nusantara',
+        kategori: 'Cerita Anak & Fiksi',
+        kelas: 'Semua Kelas',
+        stok: 'Tersedia Digital & 15 Eksemplar',
+        url: '',
         sampul: '',
-        isiBacaan: 'Ringkasan Materi:\n1. Pecahan Senilai: 1/2 = 2/4 = 4/8 = 50%.\n2. Volume Kubus = s × s × s.\n3. Volume Balok = panjang × lebar × tinggi.\n\nLatihan Cepat:\nSebuah bak mandi berbentuk balok memiliki panjang 100 cm, lebar 50 cm, dan tinggi 60 cm. Volume air penuh adalah 300.000 cm³ atau 300 liter.',
-        dibacaCount: 24,
-        diunggahOleh: 'Hendra Wijaya, S.Pd.'
+        isi: 'Suatu hari seekor semut terjatuh ke sungai. Seekor merpati melihatnya lalu menjatuhkan sehelai daun agar semut bisa naik dan selamat.\n\nKeesokan harinya, pemburu mengincar merpati. Semut segera menggigit kaki pemburu sehingga merpati sempat terbang menyelamatkan diri.\n\nPelajaran: Kebaikan sekecil apa pun akan selalu membawa kebaikan pula.'
       },
       {
         id: 505,
         kode: 'PERPUS-005',
-        judul: 'Kisah Teladan Budi Pekerti & Sahabat Lingkungan',
-        penulis: 'Direktorat Sekolah Dasar',
-        kategori: 'Agama & Budi Pekerti',
-        kelas: 'Semua Kelas',
-        stok: 'Tersedia Digital & 12 Eksemplar',
-        tautanUrl: '',
+        judul: 'Panduan Numerasi & Pecahan Sehari-Hari',
+        penulis: 'MGMP / Guru Kelas SDN Pancawati',
+        kategori: 'Buku Pelajaran',
+        kelas: 'Kelas 6',
+        stok: 'Tersedia Digital & 9 Eksemplar',
+        url: '',
         sampul: '',
-        isiBacaan: 'Nilai Karakter Utama:\n• Religius dan berakhlak mulia dalam tutur kata.\n• Disiplin waktu saat datang ke sekolah dan melaksanakan piket kelas.\n• Peduli terhadap teman dan menjaga kebersihan lingkungan SDN Pancawati.',
-        dibacaCount: 9,
-        diunggahOleh: 'Admin Utama'
+        isi: 'Pecahan membantu kita menyatakan bagian dari keseluruhan secara adil.\n\nContoh:\n1 loyang kue dipotong menjadi 4 bagian sama besar. Jika kamu mengambil 1 bagian, maka bagian tersebut bernilai 1/4.\n\nGunakan konsep pecahan dan persentase dalam kehidupan sehari-hari seperti membagi waktu belajar, takaran bahan, dan data sederhana.'
       }
     ];
     safeStorageSet(STORAGE_KEYS.perpusBuku, defaults);
   }
 
-  window.__pwSwitchPerpusTab = function(tabName, btnEl) {
+  window.__pwSwitchPerpusTab = function(tabKey, btnEl) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
-    if (tabName === 'kelola' && !perms.canManagePerpus) {
-      alert('Hanya Admin, Wali Kelas, Guru, atau Staf yang dapat menambah atau mengelola koleksi perpustakaan.');
+    if (tabKey === 'kelola' && !perms.canManagePerpus) {
+      alert('Hanya Admin, Wali Kelas, Guru, dan Staf yang dapat menambah atau mengelola koleksi perpustakaan.');
       return;
     }
 
-    document.querySelectorAll('.pw-subtab[data-perpus-tab]').forEach(t => t.classList.remove('active'));
-    if (btnEl) {
-      btnEl.classList.add('active');
-    } else {
-      const targetBtn = document.querySelector('.pw-subtab[data-perpus-tab="' + tabName + '"]');
-      if (targetBtn) targetBtn.classList.add('active');
-    }
+    document.querySelectorAll('[data-perpus-tab]').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
 
-    const paneKatalog = byId('panePerpusKatalog');
-    const paneKelola = byId('panePerpusKelola');
-    const paneLog = byId('panePerpusLog');
-    if (paneKatalog) paneKatalog.style.display = tabName === 'katalog' ? 'block' : 'none';
-    if (paneKelola) paneKelola.style.display = tabName === 'kelola' ? 'block' : 'none';
-    if (paneLog) paneLog.style.display = tabName === 'log' ? 'block' : 'none';
+    const pKat = byId('panePerpusKatalog');
+    const pKel = byId('panePerpusKelola');
+    const pLog = byId('panePerpusLog');
 
-    if (tabName === 'katalog') renderKatalogPerpus();
-    if (tabName === 'log') renderRiwayatPerpus();
+    if (pKat) pKat.style.display = tabKey === 'katalog' ? 'block' : 'none';
+    if (pKel) pKel.style.display = tabKey === 'kelola' ? 'block' : 'none';
+    if (pLog) pLog.style.display = tabKey === 'log' ? 'block' : 'none';
+
+    if (tabKey === 'katalog') renderKatalogPerpus();
+    if (tabKey === 'log') renderRiwayatPerpus();
   };
 
   function renderPerpusByRole(userObj) {
     const sess = userObj || safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
     const tabKelola = byId('tabPerpusKelola');
-    const hakInfo = byId('perpusHakAksesInfo');
+    const infoEl = byId('perpusHakAksesInfo');
 
     if (tabKelola) {
       tabKelola.style.display = perms.canManagePerpus ? 'inline-flex' : 'none';
     }
-    if (hakInfo) {
-      if (perms.canManagePerpusAll) {
-        hakInfo.textContent = 'Kontrol Penuh Admin Utama: kelola seluruh katalog buku digital/fisik dan pantau riwayat baca serta peminjaman warga sekolah.';
-      } else if (perms.canManagePerpus) {
-        hakInfo.textContent = 'Akses Pendidik/Staf: baca koleksi digital, tambahkan bahan bacaan baru, dan catat aktivitas literasi siswa.';
+    if (infoEl) {
+      if (perms.canManagePerpus) {
+        infoEl.textContent = 'Akses Pengelola Perpustakaan: Anda dapat membaca buku, menambah/mengedit/menghapus koleksi, serta memantau riwayat baca & peminjaman.';
       } else {
-        hakInfo.textContent = 'Akses Siswa (' + (sess.kelas || 'SDN Pancawati') + '): cari dan baca buku digital gratis serta catat peminjaman buku perpustakaan.';
+        infoEl.textContent = 'Akses Pembaca (' + (sess.role || 'Siswa') + '): Anda dapat mencari buku, membaca langsung di aplikasi, atau mencatat peminjaman buku.';
       }
     }
 
@@ -5363,133 +5463,125 @@
 
   function renderKatalogPerpus() {
     const grid = byId('gridKatalogPerpus');
-    const infoEl = byId('infoKatalogPerpus');
+    const info = byId('infoKatalogPerpus');
     if (!grid) return;
 
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
-    const allBooks = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
+    const allBuku = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
 
     const q = normText(byId('cariBukuPerpus')?.value);
     const kat = normText(byId('filterKategoriPerpus')?.value);
     const kls = normText(byId('filterKelasPerpus')?.value);
 
-    const filtered = allBooks.filter(b => {
+    const filtered = allBuku.filter(b => {
       const matchQ = !q ||
         normText(b.judul).includes(q) ||
         normText(b.penulis).includes(q) ||
         normText(b.kode).includes(q) ||
-        normText(b.isiBacaan).includes(q);
+        normText(b.isi).includes(q);
       const matchKat = !kat || normText(b.kategori) === kat;
       const matchKls = !kls || normText(b.kelas) === kls;
       return matchQ && matchKat && matchKls;
     });
 
-    if (infoEl) {
-      infoEl.textContent = `Menampilkan ${filtered.length} dari ${allBooks.length} koleksi buku perpustakaan`;
+    if (info) {
+      info.textContent = `Menampilkan ${filtered.length} dari ${allBuku.length} koleksi buku`;
     }
 
     if (filtered.length === 0) {
-      grid.innerHTML = '<p class="pw-subtext">Tidak ditemukan koleksi buku yang sesuai dengan pencarian Anda.</p>';
+      grid.innerHTML = '<div class="pw-subtext" style="grid-column:1/-1;">Tidak ada koleksi buku yang sesuai dengan pencarian/filter.</div>';
       return;
     }
 
     grid.innerHTML = filtered.map(b => {
-      const safeCover = sanitizeImageSrc(b.sampul);
-      const canEdit = perms.canManagePerpusAll || (perms.canManagePerpus && b.diunggahOleh === sess.username);
+      const safeSampul = sanitizeImageSrc(b.sampul);
+      const safeUrl = sanitizeExternalUrl(b.url);
       return `
         <div class="pw-mading-item">
-          ${safeCover
-            ? `<img src="${safeCover}" alt="${escapeHtml(b.judul)}">`
+          ${safeSampul
+            ? `<img src="${safeSampul}" alt="${escapeHtml(b.judul)}">`
             : `<div class="pw-book-cover-fallback">
-                <div style="font-size:0.72rem;letter-spacing:1px;opacity:0.85;margin-bottom:6px;">${escapeHtml(b.kode || 'E-BOOK')}</div>
-                <div style="font-weight:800;font-size:0.98rem;line-height:1.3;">${escapeHtml(b.judul)}</div>
-              </div>`
+                 <div style="font-size:0.72rem;opacity:0.85;font-weight:700;margin-bottom:4px;">${escapeHtml(b.kode || 'KOLEKSI')}</div>
+                 <div style="font-size:0.95rem;font-weight:800;line-height:1.25;">${escapeHtml(b.judul)}</div>
+                 <div style="font-size:0.75rem;opacity:0.9;margin-top:6px;">${escapeHtml(b.kelas || 'Semua Kelas')}</div>
+               </div>`
           }
           <div class="pw-mading-body">
-            <div style="margin-bottom:6px;display:flex;flex-wrap:wrap;gap:4px;">
-              <span class="pw-pill pw-pill-pg">${escapeHtml(b.kategori)}</span>
-              <span class="pw-pill pw-pill-esai">${escapeHtml(b.kelas)}</span>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">
+              <span class="pw-pill pw-pill-pg">${escapeHtml(b.kategori || 'Umum')}</span>
+              <span class="pw-pill pw-pill-esai">${escapeHtml(b.kelas || 'Semua Kelas')}</span>
             </div>
-            <strong style="font-size:0.95rem;margin-bottom:3px;">${escapeHtml(b.judul)}</strong>
+            <strong style="font-size:0.95rem;margin-bottom:2px;">${escapeHtml(b.judul)}</strong>
             <div style="font-size:0.78rem;color:var(--pw-muted);margin-bottom:4px;">Penulis: ${escapeHtml(b.penulis || '-')}</div>
-            <div style="font-size:0.76rem;color:var(--pw-accent);font-weight:700;margin-bottom:10px;">${escapeHtml(b.stok || 'Tersedia Digital')} • Dibaca ${Number(b.dibacaCount || 0)}x</div>
-
+            <div style="font-size:0.76rem;color:var(--pw-accent);font-weight:600;margin-bottom:10px;">${escapeHtml(b.stok || 'Tersedia')}</div>
             <div style="margin-top:auto;display:flex;flex-wrap:wrap;gap:6px;">
-              <button type="button" class="pw-btn pw-btn-primary pw-btn-sm" style="flex:1;" onclick="bukaBacaBuku(${b.id})">&#128214; Baca Buku</button>
-              <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" onclick="catatPinjamBuku(${b.id})">Pinjam Fisik</button>
-            </div>
-            ${canEdit ? `
-              <div style="display:flex;gap:6px;margin-top:6px;">
-                <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" style="flex:1;" onclick="mulaiEditBukuPerpus(${b.id})">Edit</button>
+              <button type="button" class="pw-btn pw-btn-primary pw-btn-sm" onclick="bacaBukuPerpus(${b.id})">&#128214; Baca Buku</button>
+              <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" onclick="pinjamBukuPerpus(${b.id})">Catat Pinjam</button>
+              ${safeUrl ? `<a class="pw-btn pw-btn-accent pw-btn-sm" href="${safeUrl}" target="_blank" rel="noopener noreferrer">Buka E-Book</a>` : ''}
+              ${perms.canManagePerpus ? `
+                <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" onclick="mulaiEditBukuPerpus(${b.id})">Edit</button>
                 <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusBukuPerpus(${b.id})">Hapus</button>
-              </div>
-            ` : ''}
+              ` : ''}
+            </div>
           </div>
         </div>
       `;
     }).join('');
   }
-  window.renderKatalogPerpus = renderKatalogPerpus;
 
-  window.bukaBacaBuku = function(id) {
-    const books = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
-    const idx = books.findIndex(b => Number(b.id) === Number(id));
-    if (idx === -1) return;
-    const book = books[idx];
-
-    book.dibacaCount = Number(book.dibacaCount || 0) + 1;
-    books[idx] = book;
-    safeStorageSet(STORAGE_KEYS.perpusBuku, books);
-
+  function catatAktivitasPerpus(bukuObj, jenisAktivitas) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
     const logs = safeStorageGet(STORAGE_KEYS.perpusLog, []);
-    const logItem = {
+    const entry = {
       id: Date.now(),
       waktu: new Date().toLocaleString('id-ID'),
-      nama: sess.username || 'Pengunjung',
-      peranKelas: (sess.role || 'Warga') + (sess.kelas ? ' (' + sess.kelas + ')' : ''),
-      bukuId: book.id,
-      judulBuku: book.judul,
-      aktivitas: 'Membaca Digital',
-      status: 'Selesai Dibuka'
+      nama: sess.username || 'Pengguna',
+      peranKelas: (sess.role || 'Pengguna') + (sess.kelas ? ' (' + sess.kelas + ')' : ''),
+      bukuId: bukuObj ? bukuObj.id : null,
+      judulBuku: bukuObj ? bukuObj.judul : '-',
+      aktivitas: jenisAktivitas
     };
-    logs.unshift(logItem);
-    safeStorageSet(STORAGE_KEYS.perpusLog, logs.slice(0, 150));
-    kirimKeAppsScript('catatAktivitasPerpus', logItem);
+    logs.unshift(entry);
+    safeStorageSet(STORAGE_KEYS.perpusLog, logs.slice(0, 200));
+    kirimKeAppsScript('catatAktivitasPerpustakaan', entry);
+    renderRiwayatPerpus();
+  }
+
+  window.bacaBukuPerpus = function(id) {
+    const bukuList = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
+    const buku = bukuList.find(b => Number(b.id) === Number(id));
+    if (!buku) return;
 
     const modal = byId('pwReaderModal');
     const titleEl = byId('readerModalTitle');
     const bodyEl = byId('readerModalBody');
-    const safeUrl = sanitizeExternalUrl(book.tautanUrl);
-    const safeCover = sanitizeImageSrc(book.sampul);
+    if (!modal || !titleEl || !bodyEl) return;
 
-    if (titleEl) titleEl.textContent = (book.kode ? '[' + book.kode + '] ' : '') + book.judul;
-    if (bodyEl) {
-      bodyEl.innerHTML = `
-        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--pw-border);">
-          ${safeCover ? `<img src="${safeCover}" style="width:110px;height:145px;object-fit:cover;border-radius:10px;border:1px solid var(--pw-border);" alt="Sampul">` : ''}
-          <div style="flex:1;min-width:200px;">
-            <div style="margin-bottom:6px;">
-              <span class="pw-pill pw-pill-pg">${escapeHtml(book.kategori)}</span>
-              <span class="pw-pill pw-pill-esai">${escapeHtml(book.kelas)}</span>
-            </div>
-            <div style="font-size:0.86rem;margin-bottom:4px;"><strong>Penulis / Penerbit:</strong> ${escapeHtml(book.penulis || '-')}</div>
-            <div style="font-size:0.86rem;margin-bottom:4px;"><strong>Ketersediaan:</strong> ${escapeHtml(book.stok || 'Tersedia Digital')}</div>
-            <div style="font-size:0.82rem;color:var(--pw-muted);">Telah dibaca sebanyak ${Number(book.dibacaCount)} kali</div>
-            ${safeUrl ? `
-              <div style="margin-top:10px;">
-                <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="pw-btn pw-btn-accent pw-btn-sm">&#127760; Buka Tautan E-Book / PDF Lengkap</a>
-              </div>
-            ` : ''}
-          </div>
+    titleEl.textContent = buku.judul + ' (' + (buku.kode || 'Perpus') + ')';
+    const safeSampul = sanitizeImageSrc(buku.sampul);
+    const safeUrl = sanitizeExternalUrl(buku.url);
+    const isiTeks = buku.isi && buku.isi.trim()
+      ? buku.isi.trim()
+      : 'Ringkasan teks bacaan untuk buku "' + buku.judul + '" belum ditambahkan. Gunakan tombol "Buka E-Book" jika tersedia tautan eksternal.';
+
+    bodyEl.innerHTML = `
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+        <span class="pw-pill pw-pill-pg">${escapeHtml(buku.kategori || 'Umum')}</span>
+        <span class="pw-pill pw-pill-esai">${escapeHtml(buku.kelas || 'Semua Kelas')}</span>
+        <span class="pw-pill pw-pill-role">${escapeHtml(buku.penulis || '-')}</span>
+      </div>
+      ${safeSampul ? `<img src="${safeSampul}" class="pw-img-preview" style="max-height:220px;margin-bottom:12px;" alt="${escapeHtml(buku.judul)}">` : ''}
+      <div style="white-space:pre-line;font-size:0.95rem;line-height:1.65;color:var(--pw-text);background:#f8fafc;padding:14px;border-radius:12px;border:1px solid var(--pw-border);">${escapeHtml(isiTeks)}</div>
+      ${safeUrl ? `
+        <div style="margin-top:12px;">
+          <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="pw-btn pw-btn-accent pw-btn-sm">Buka Tautan E-Book / PDF Eksternal</a>
         </div>
-        <div style="font-weight:800;color:var(--pw-primary);margin-bottom:8px;">Isi / Ringkasan Bacaan:</div>
-        <div style="background:#f8fafc;border:1px solid var(--pw-border);border-radius:12px;padding:14px;font-size:0.94rem;line-height:1.7;white-space:pre-line;">${escapeHtml(book.isiBacaan || 'Naskah bacaan digital belum diisi untuk koleksi ini.')}</div>
-      `;
-    }
-    if (modal) modal.classList.add('is-open');
-    renderKatalogPerpus();
+      ` : ''}
+    `;
+
+    modal.classList.add('is-open');
+    catatAktivitasPerpus(buku, 'Membaca Buku');
   };
 
   window.tutupBacaBuku = function() {
@@ -5497,74 +5589,53 @@
     if (modal) modal.classList.remove('is-open');
   };
 
-  window.catatPinjamBuku = function(id) {
-    const books = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
-    const book = books.find(b => Number(b.id) === Number(id));
-    if (!book) return;
-
-    const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const logs = safeStorageGet(STORAGE_KEYS.perpusLog, []);
-    const logItem = {
-      id: Date.now(),
-      waktu: new Date().toLocaleString('id-ID'),
-      nama: sess.username || 'Siswa',
-      peranKelas: (sess.role || 'Siswa') + (sess.kelas ? ' (' + sess.kelas + ')' : ''),
-      bukuId: book.id,
-      judulBuku: book.judul,
-      aktivitas: 'Pinjam Buku Fisik',
-      status: 'Dipinjam'
-    };
-    logs.unshift(logItem);
-    safeStorageSet(STORAGE_KEYS.perpusLog, logs.slice(0, 150));
-    kirimKeAppsScript('catatAktivitasPerpus', logItem);
-    renderRiwayatPerpus();
-    alert('Permintaan peminjaman buku "' + book.judul + '" tercatat atas nama ' + logItem.nama + '. Silakan tunjukkan ke petugas perpustakaan.');
+  window.pinjamBukuPerpus = function(id) {
+    const bukuList = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
+    const buku = bukuList.find(b => Number(b.id) === Number(id));
+    if (!buku) return;
+    catatAktivitasPerpus(buku, 'Mengajukan Pinjam');
+    alert('Pencatatan peminjaman "' + buku.judul + '" berhasil disimpan ke Riwayat Baca & Peminjaman.');
   };
 
   window.simpanBukuPerpustakaan = function() {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
-    if (!perms.canManagePerpus) {
+    if (!getPermissions(sess).canManagePerpus) {
       alert('Anda tidak memiliki izin mengelola koleksi perpustakaan.');
       return;
     }
 
     const editId = byId('perpusEditId').value;
-    const kode = byId('perpusKodeBuku').value.trim() || ('PERPUS-' + String(Math.floor(100 + Math.random() * 900)));
-    const judul = byId('perpusJudulBuku').value.trim();
-    const penulis = byId('perpusPenulisBuku').value.trim() || 'SDN Pancawati';
+    const kode = (byId('perpusKodeBuku').value || '').trim() || ('PERPUS-' + String(Date.now()).slice(-4));
+    const judul = (byId('perpusJudulBuku').value || '').trim();
+    const penulis = (byId('perpusPenulisBuku').value || '').trim() || 'SDN Pancawati';
     const kategori = byId('perpusKategoriBuku').value;
     const kelas = byId('perpusKelasBuku').value;
-    const stok = byId('perpusStokBuku').value.trim() || 'Tersedia Digital';
-    const tautanUrl = byId('perpusTautanUrl').value.trim();
+    const stok = (byId('perpusStokBuku').value || '').trim() || 'Tersedia Digital';
+    const url = (byId('perpusTautanUrl').value || '').trim();
     const sampul = byId('perpusSampulBase64').value;
-    const isiBacaan = byId('perpusIsiBacaan').value.trim();
+    const isi = (byId('perpusIsiBacaan').value || '').trim();
 
     if (!judul) {
-      alert('Judul buku wajib diisi.');
-      return;
-    }
-    if (!isiBacaan && !tautanUrl) {
-      alert('Isi ringkasan/teks bacaan atau masukkan tautan E-Book agar buku dapat dibaca siswa.');
+      alert('Judul buku harus diisi.');
       return;
     }
 
-    const books = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
+    const list = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
     if (editId) {
-      const idx = books.findIndex(b => String(b.id) === String(editId));
+      const idx = list.findIndex(b => String(b.id) === String(editId));
       if (idx !== -1) {
-        books[idx].kode = kode;
-        books[idx].judul = judul;
-        books[idx].penulis = penulis;
-        books[idx].kategori = kategori;
-        books[idx].kelas = kelas;
-        books[idx].stok = stok;
-        books[idx].tautanUrl = tautanUrl;
-        if (sampul) books[idx].sampul = sampul;
-        books[idx].isiBacaan = isiBacaan;
+        list[idx].kode = kode;
+        list[idx].judul = judul;
+        list[idx].penulis = penulis;
+        list[idx].kategori = kategori;
+        list[idx].kelas = kelas;
+        list[idx].stok = stok;
+        list[idx].url = url;
+        if (sampul) list[idx].sampul = sampul;
+        list[idx].isi = isi;
       }
     } else {
-      books.unshift({
+      list.unshift({
         id: Date.now(),
         kode,
         judul,
@@ -5572,55 +5643,52 @@
         kategori,
         kelas,
         stok,
-        tautanUrl,
-        sampul,
-        isiBacaan,
-        dibacaCount: 0,
-        diunggahOleh: sess.username || 'Guru'
+        url,
+        sampul: sampul || '',
+        isi
       });
     }
 
-    if (!safeStorageSet(STORAGE_KEYS.perpusBuku, books)) {
-      alert('Penyimpanan penuh. Gunakan gambar sampul yang lebih ringan.');
+    if (!safeStorageSet(STORAGE_KEYS.perpusBuku, list)) {
+      alert('Penyimpanan penuh. Coba gunakan gambar sampul lebih kecil.');
       return;
     }
-    kirimKeAppsScript('simpanKoleksiPerpus', books);
+    kirimKeAppsScript('simpanKoleksiPerpustakaan', list);
     batalEditBukuPerpus();
     updateDashboardStats();
-    window.__pwSwitchPerpusTab('katalog');
-    alert('Koleksi buku perpustakaan berhasil disimpan!');
+    const katalogTab = document.querySelector('[data-perpus-tab="katalog"]');
+    window.__pwSwitchPerpusTab('katalog', katalogTab);
+    alert('Koleksi perpustakaan "' + judul + '" berhasil disimpan.');
   };
 
   window.mulaiEditBukuPerpus = function(id) {
-    const books = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
-    const book = books.find(b => Number(b.id) === Number(id));
-    if (!book) return;
+    const sess = safeStorageGet(STORAGE_KEYS.session, {});
+    if (!getPermissions(sess).canManagePerpus) return;
+    const list = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
+    const b = list.find(item => Number(item.id) === Number(id));
+    if (!b) return;
 
-    byId('perpusEditId').value = book.id;
-    byId('perpusKodeBuku').value = book.kode || '';
-    byId('perpusJudulBuku').value = book.judul || '';
-    byId('perpusPenulisBuku').value = book.penulis || '';
-    byId('perpusKategoriBuku').value = book.kategori || 'Buku Pelajaran';
-    byId('perpusKelasBuku').value = book.kelas || 'Semua Kelas';
-    byId('perpusStokBuku').value = book.stok || '';
-    byId('perpusTautanUrl').value = book.tautanUrl || '';
-    byId('perpusIsiBacaan').value = book.isiBacaan || '';
-    byId('perpusSampulBase64').value = book.sampul || '';
+    byId('perpusEditId').value = b.id;
+    byId('perpusKodeBuku').value = b.kode || '';
+    byId('perpusJudulBuku').value = b.judul || '';
+    byId('perpusPenulisBuku').value = b.penulis || '';
+    byId('perpusKategoriBuku').value = b.kategori || 'Buku Pelajaran';
+    byId('perpusKelasBuku').value = b.kelas || 'Semua Kelas';
+    byId('perpusStokBuku').value = b.stok || '';
+    byId('perpusTautanUrl').value = b.url || '';
+    byId('perpusSampulBase64').value = b.sampul || '';
+    byId('perpusIsiBacaan').value = b.isi || '';
 
-    const safeCover = sanitizeImageSrc(book.sampul);
+    const safeSampul = sanitizeImageSrc(b.sampul);
     const prev = byId('perpusSampulPreview');
-    if (prev) {
-      if (safeCover) {
-        prev.src = safeCover;
-        prev.style.display = 'block';
-      } else {
-        prev.style.display = 'none';
-      }
+    if (safeSampul && prev) {
+      prev.src = safeSampul;
+      prev.style.display = 'block';
     }
-
     byId('btnSimpanBukuPerpus').textContent = 'Simpan Perubahan Koleksi';
     byId('btnBatalEditPerpus').style.display = 'inline-flex';
-    window.__pwSwitchPerpusTab('kelola');
+    const kelolaTab = document.querySelector('[data-perpus-tab="kelola"]');
+    window.__pwSwitchPerpusTab('kelola', kelolaTab);
   };
 
   window.batalEditBukuPerpus = function() {
@@ -5630,129 +5698,130 @@
     byId('perpusPenulisBuku').value = '';
     byId('perpusStokBuku').value = 'Tersedia Digital & 5 Eksemplar';
     byId('perpusTautanUrl').value = '';
-    byId('perpusIsiBacaan').value = '';
     byId('perpusSampulBase64').value = '';
-    byId('perpusSampulFile').value = '';
-    if (byId('perpusSampulPreview')) byId('perpusSampulPreview').style.display = 'none';
+    byId('perpusIsiBacaan').value = '';
+    const fileInp = byId('perpusSampulFile');
+    if (fileInp) fileInp.value = '';
+    const prev = byId('perpusSampulPreview');
+    if (prev) {
+      prev.src = '';
+      prev.style.display = 'none';
+    }
     byId('btnSimpanBukuPerpus').textContent = 'Simpan Koleksi Perpustakaan';
     byId('btnBatalEditPerpus').style.display = 'none';
   };
 
   window.hapusBukuPerpus = function(id) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
-    const books = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
-    const book = books.find(b => Number(b.id) === Number(id));
-    if (!book) return;
-
-    if (!perms.canManagePerpusAll && book.diunggahOleh !== sess.username) {
-      alert('Anda tidak memiliki izin menghapus buku ini.');
+    if (!getPermissions(sess).canManagePerpus) {
+      alert('Anda tidak memiliki izin menghapus koleksi perpustakaan.');
       return;
     }
-
-    const next = books.filter(b => Number(b.id) !== Number(id));
+    const next = safeStorageGet(STORAGE_KEYS.perpusBuku, []).filter(b => Number(b.id) !== Number(id));
     safeStorageSet(STORAGE_KEYS.perpusBuku, next);
-    kirimKeAppsScript('simpanKoleksiPerpus', next);
+    kirimKeAppsScript('simpanKoleksiPerpustakaan', next);
     renderKatalogPerpus();
     updateDashboardStats();
   };
 
-  window.tandaiKembaliBuku = function(logId) {
-    const logs = safeStorageGet(STORAGE_KEYS.perpusLog, []);
-    const idx = logs.findIndex(l => Number(l.id) === Number(logId));
-    if (idx === -1) return;
-    logs[idx].status = 'Dikembalikan (' + new Date().toLocaleDateString('id-ID') + ')';
-    safeStorageSet(STORAGE_KEYS.perpusLog, logs);
-    renderRiwayatPerpus();
-  };
-
   function renderRiwayatPerpus() {
     const tbody = byId('tbodyLogPerpus');
+    const thAksi = byId('thPerpusLogAksi');
     if (!tbody) return;
+
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
     let logs = safeStorageGet(STORAGE_KEYS.perpusLog, []);
 
-    if (!perms.canManagePerpus) {
-      logs = logs.filter(l => l.nama.toLowerCase() === String(sess.username || '').toLowerCase());
+    if (!perms.canManagePerpus && sess && sess.username) {
+      logs = logs.filter(l => String(l.nama || '').toLowerCase() === String(sess.username).toLowerCase());
     }
 
+    if (thAksi) thAksi.style.display = perms.canManagePerpus ? '' : 'none';
+
     if (logs.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--pw-muted);">Belum ada riwayat membaca atau peminjaman buku.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="' + (perms.canManagePerpus ? 6 : 5) + '" style="text-align:center;color:var(--pw-muted);">Belum ada riwayat baca atau peminjaman buku.</td></tr>';
       return;
     }
 
     tbody.innerHTML = logs.map(l => `
       <tr>
-        <td>${escapeHtml(l.waktu)}</td>
-        <td><strong>${escapeHtml(l.nama)}</strong></td>
+        <td>${escapeHtml(l.waktu || '-')}</td>
+        <td><strong>${escapeHtml(l.nama || '-')}</strong></td>
         <td>${escapeHtml(l.peranKelas || '-')}</td>
-        <td>${escapeHtml(l.judulBuku)}</td>
-        <td><span class="pw-pill ${l.aktivitas === 'Pinjam Buku Fisik' ? 'pw-pill-esai' : 'pw-pill-pg'}">${escapeHtml(l.aktivitas)}</span> — ${escapeHtml(l.status || '')}</td>
-        <td>
-          ${(perms.canManagePerpus && l.status === 'Dipinjam')
-            ? `<button type="button" class="pw-btn pw-btn-accent pw-btn-sm" onclick="tandaiKembaliBuku(${l.id})">Tandai Kembali</button>`
-            : '<span style="font-size:0.78rem;color:var(--pw-muted);">-</span>'}
-        </td>
+        <td>${escapeHtml(l.judulBuku || '-')}</td>
+        <td><span class="pw-pill pw-pill-pg">${escapeHtml(l.aktivitas || '-')}</span></td>
+        ${perms.canManagePerpus ? `
+          <td><button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusLogPerpus(${l.id})">Hapus</button></td>
+        ` : ''}
       </tr>
     `).join('');
   }
   window.renderRiwayatPerpus = renderRiwayatPerpus;
 
-  // --- 8. ULANGAN & UJIAN NASIONAL ---
-  function initDefaultPaketUN() {
+  window.hapusLogPerpus = function(id) {
+    const sess = safeStorageGet(STORAGE_KEYS.session, {});
+    if (!getPermissions(sess).canManagePerpus) return;
+    const next = safeStorageGet(STORAGE_KEYS.perpusLog, []).filter(l => Number(l.id) !== Number(id));
+    safeStorageSet(STORAGE_KEYS.perpusLog, next);
+    renderRiwayatPerpus();
+  };
+
+  // --- 8. ULANGAN & UJIAN NASIONAL (MULTI-PAKET, FILTER KELAS, VALIDASI & DEADLINE) ---
+  function createDefaultPaket(idSuffix, judulStr, kelasStr, durasiMenit) {
+    return {
+      id: idSuffix,
+      judul: judulStr,
+      kelas: kelasStr || 'Kelas 6',
+      durasiMenit: durasiMenit || 90,
+      batasAkhir: '',
+      soal: [
+        {
+          id: 1,
+          tipe: 'pg',
+          pertanyaan: 'Hasil dari 125 + 75 adalah...',
+          gambar: '',
+          opsi: { A: '190', B: '200', C: '210', D: '225' },
+          kunci: 'B'
+        },
+        {
+          id: 2,
+          tipe: 'pg',
+          pertanyaan: 'Kalimat utama pada sebuah paragraf disebut juga...',
+          gambar: '',
+          opsi: { A: 'Gagasan pokok', B: 'Kata baku', C: 'Antonim', D: 'Imbuhan' },
+          kunci: 'A'
+        },
+        {
+          id: 3,
+          tipe: 'esai',
+          pertanyaan: 'Tuliskan 2 manfaat menjaga kebersihan lingkungan sekolah bagi seluruh warga SDN PANCAWATI!',
+          gambar: '',
+          opsi: { A: '', B: '', C: '', D: '' },
+          kunci: ''
+        }
+      ]
+    };
+  }
+
+  function getAllPaketList() {
     let list = safeStorageGet(STORAGE_KEYS.paketList, null);
     if (!Array.isArray(list) || list.length === 0) {
-      const legacySingle = safeStorageGet(STORAGE_KEYS.paket, null);
-      if (legacySingle && Array.isArray(legacySingle.soal) && legacySingle.soal.length > 0) {
-        if (!legacySingle.id) legacySingle.id = 'paket_un_default_1';
-        if (!legacySingle.kelas) legacySingle.kelas = 'Kelas 6';
-        if (typeof legacySingle.batasAkhir === 'undefined') legacySingle.batasAkhir = '';
-        list = [legacySingle];
+      const single = safeStorageGet(STORAGE_KEYS.paket, null);
+      if (single && Array.isArray(single.soal)) {
+        list = [{
+          id: single.id || 'paket_un_sdn_pancawati',
+          judul: single.judul || 'Ujian Nasional - Literasi & Numerasi',
+          kelas: single.kelas || 'Kelas 6',
+          durasiMenit: single.durasiMenit || 90,
+          batasAkhir: single.batasAkhir || '',
+          soal: single.soal
+        }];
       } else {
         list = [
-          {
-            id: 'paket_un_k6_literasi',
-            judul: 'Simulasi Ujian Nasional - Literasi & Numerasi',
-            kelas: 'Kelas 6',
-            durasi: 90,
-            batasAkhir: '',
-            soal: [
-              {
-                id: 'q1',
-                tipe: 'pg',
-                teks: 'Hasil dari 245 + 378 - 123 adalah...',
-                gambar: '',
-                opsi: { A: '490', B: '500', C: '510', D: '520' },
-                kunci: 'B'
-              },
-              {
-                id: 'q2',
-                tipe: 'esai',
-                teks: 'Tuliskan 3 contoh sikap menjaga kerukunan di lingkungan sekolah SDN PANCAWATI!',
-                gambar: '',
-                opsi: { A: '', B: '', C: '', D: '' },
-                kunci: ''
-              }
-            ]
-          },
-          {
-            id: 'paket_un_k5_anbk',
-            judul: 'Simulasi ANBK Literasi & Survei Karakter',
-            kelas: 'Kelas 5',
-            durasi: 60,
-            batasAkhir: '',
-            soal: [
-              {
-                id: 'q_k5_1',
-                tipe: 'pg',
-                teks: 'Ide pokok sebuah paragraf biasanya terdapat pada...',
-                gambar: '',
-                opsi: { A: 'Kalimat utama', B: 'Kalimat penjelas terakhir', C: 'Judul bacaan saja', D: 'Tanda baca' },
-                kunci: 'A'
-              }
-            ]
-          }
+          createDefaultPaket('paket_un_k6_1', 'Ujian Nasional - Literasi & Numerasi (Kelas 6)', 'Kelas 6', 90),
+          createDefaultPaket('paket_uh_k5_1', 'Ulangan Harian - IPAS & Matematika (Kelas 5)', 'Kelas 5', 60),
+          createDefaultPaket('paket_uh_k4_1', 'Ulangan Harian - Bahasa Indonesia & PPKN (Kelas 4)', 'Kelas 4', 60)
         ];
       }
       safeStorageSet(STORAGE_KEYS.paketList, list);
@@ -5761,206 +5830,147 @@
     return list;
   }
 
-  function getPaketList() {
-    return initDefaultPaketUN();
-  }
-
-  function savePaketList(list) {
+  function saveAllPaketList(list, activeId) {
     safeStorageSet(STORAGE_KEYS.paketList, list);
-    if (Array.isArray(list) && list.length > 0) {
-      const current = list.find(p => p.id === activePaketId) || list[0];
-      safeStorageSet(STORAGE_KEYS.paket, current);
+    const chosen = list.find(p => String(p.id) === String(activeId)) || list[0];
+    if (chosen) {
+      activePaketId = chosen.id;
+      safeStorageSet(STORAGE_KEYS.paket, chosen);
     }
   }
 
-  function validasiFormatPaketUjian(paketData) {
+  function formatDeadlineLabel(batasStr) {
+    if (!batasStr) return 'Tanpa batas akhir';
+    const ms = Date.parse(batasStr);
+    if (isNaN(ms)) return 'Format waktu tidak valid';
+    return new Date(ms).toLocaleString('id-ID', {
+      dateStyle: 'medium',
+      timeStyle: 'short'
+    });
+  }
+
+  function getPaketDeadlineStatus(paketObj) {
+    if (!paketObj || !paketObj.batasAkhir) {
+      return { expired: false, invalid: false, label: 'Batas waktu: Bebas (tanpa tenggat)' };
+    }
+    const ms = Date.parse(paketObj.batasAkhir);
+    if (isNaN(ms)) {
+      return { expired: true, invalid: true, label: 'Batas waktu: Format tanggal tidak valid' };
+    }
+    const formatted = formatDeadlineLabel(paketObj.batasAkhir);
+    if (Date.now() > ms) {
+      return { expired: true, invalid: false, label: 'DITUTUP (Lewat batas: ' + formatted + ')' };
+    }
+    return { expired: false, invalid: false, label: 'Batas akhir: ' + formatted };
+  }
+
+  function validatePaketDraft(paketObj) {
     const errors = [];
-    if (!paketData || typeof paketData !== 'object') {
-      return { valid: false, errors: ['Data paket ujian tidak ditemukan.'] };
+    const warnings = [];
+    if (!paketObj || !String(paketObj.judul || '').trim()) {
+      errors.push('Judul paket ujian wajib diisi.');
     }
-    const judul = String(paketData.judul || '').trim();
-    if (judul.length < 3) {
-      errors.push('Judul paket ujian minimal 3 karakter.');
+    const durasi = Number(paketObj && paketObj.durasiMenit);
+    if (isNaN(durasi) || durasi < 5 || durasi > 240) {
+      errors.push('Durasi pengerjaan harus antara 5 sampai 240 menit.');
     }
-    const durasi = Number(paketData.durasi);
-    if (!Number.isFinite(durasi) || durasi < 5 || durasi > 240) {
-      errors.push('Durasi pengerjaan harus di antara 5 hingga 240 menit.');
-    }
-    const kelasValid = ['Semua Kelas', 'Kelas 1', 'Kelas 2', 'Kelas 3', 'Kelas 4', 'Kelas 5', 'Kelas 6'];
-    if (!kelasValid.includes(paketData.kelas || 'Kelas 6')) {
-      errors.push('Kelas sasaran paket tidak valid.');
-    }
-    if (paketData.batasAkhir) {
-      const deadlineMs = Date.parse(paketData.batasAkhir);
-      if (Number.isNaN(deadlineMs)) {
-        errors.push('Format tanggal dan jam batas akhir pengerjaan paket tidak valid.');
+    if (paketObj && paketObj.batasAkhir) {
+      const dlMs = Date.parse(paketObj.batasAkhir);
+      if (isNaN(dlMs)) {
+        errors.push('Format batas akhir paket tidak valid.');
+      } else if (dlMs <= Date.now()) {
+        warnings.push('Batas akhir yang dipilih sudah berlalu; siswa tidak akan bisa memulai paket ini.');
       }
     }
-    const soalArr = Array.isArray(paketData.soal) ? paketData.soal : [];
+    const soalArr = Array.isArray(paketObj && paketObj.soal) ? paketObj.soal : [];
     if (soalArr.length === 0) {
-      errors.push('Paket ujian wajib memiliki minimal 1 butir soal.');
-    } else {
-      soalArr.forEach((q, idx) => {
-        const nomor = idx + 1;
-        if (!String(q.teks || '').trim() && !String(q.gambar || '').trim()) {
-          errors.push('Soal No. ' + nomor + ' belum memiliki teks pertanyaan maupun gambar.');
-        }
-        if (q.tipe === 'pg') {
-          const opsi = q.opsi || {};
-          if (!String(opsi.A || '').trim() || !String(opsi.B || '').trim()) {
-            errors.push('Soal PG No. ' + nomor + ' minimal harus mengisi pilihan jawaban A dan B.');
-          }
-          if (!['A', 'B', 'C', 'D'].includes(q.kunci)) {
-            errors.push('Soal PG No. ' + nomor + ' belum memiliki kunci jawaban valid (A/B/C/D).');
-          }
-        }
-      });
+      errors.push('Paket ujian harus memiliki minimal 1 butir soal.');
     }
-    return { valid: errors.length === 0, errors: errors };
-  }
-
-  function isPaketExpired(paketObj) {
-    if (!paketObj || !paketObj.batasAkhir) return false;
-    const deadlineMs = Date.parse(paketObj.batasAkhir);
-    if (Number.isNaN(deadlineMs)) return false;
-    return Date.now() > deadlineMs;
-  }
-
-  function formatBatasAkhirText(batasAkhirIso) {
-    if (!batasAkhirIso) return 'Tidak dibatasi tenggat';
-    const ms = Date.parse(batasAkhirIso);
-    if (Number.isNaN(ms)) return batasAkhirIso;
-    return new Date(ms).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) + ' WIB';
+    soalArr.forEach((q, i) => {
+      const no = i + 1;
+      if (!String(q.pertanyaan || '').trim()) {
+        errors.push('Soal nomor ' + no + ' belum memiliki teks pertanyaan.');
+      }
+      if ((q.tipe || 'pg') === 'pg') {
+        const opts = q.opsi || {};
+        if (!String(opts.A || '').trim() || !String(opts.B || '').trim()) {
+          errors.push('Soal PG nomor ' + no + ' wajib mengisi minimal opsi A dan B.');
+        }
+        const kunci = String(q.kunci || '').toUpperCase();
+        if (!['A', 'B', 'C', 'D'].includes(kunci)) {
+          errors.push('Soal PG nomor ' + no + ' belum menentukan kunci jawaban (A/B/C/D).');
+        }
+      }
+    });
+    return { valid: errors.length === 0, errors, warnings };
   }
 
   window.__pwPreviewDeadlineValidation = function() {
-    const inp = byId('paketBatasAkhir');
     const fb = byId('paketBatasValidasiFeedback');
-    if (!inp || !fb) return;
+    const inp = byId('paketBatasAkhir');
+    if (!fb || !inp) return;
     const val = (inp.value || '').trim();
     if (!val) {
       fb.style.color = 'var(--pw-muted)';
-      fb.textContent = 'Kosongkan jika paket ujian dapat dikerjakan kapan saja.';
+      fb.textContent = 'Tidak ada batas akhir (paket dapat dikerjakan kapan saja).';
       return;
     }
     const ms = Date.parse(val);
-    if (Number.isNaN(ms)) {
+    if (isNaN(ms)) {
       fb.style.color = 'var(--pw-danger)';
-      fb.textContent = 'Format batas waktu tidak valid.';
-    } else if (ms <= Date.now()) {
-      fb.style.color = 'var(--pw-warning)';
-      fb.textContent = 'Perhatian: Waktu batas akhir yang dipilih sudah terlewat (' + formatBatasAkhirText(val) + ').';
+      fb.textContent = 'Format tanggal/waktu tidak valid.';
+      return;
+    }
+    const formatted = formatDeadlineLabel(val);
+    if (ms <= Date.now()) {
+      fb.style.color = 'var(--pw-danger)';
+      fb.textContent = 'Peringatan: Batas akhir (' + formatted + ') sudah lewat dari waktu saat ini.';
     } else {
-      fb.style.color = 'var(--pw-accent)';
-      fb.textContent = 'Tenggat aktif hingga: ' + formatBatasAkhirText(val);
+      fb.style.color = 'var(--pw-success)';
+      fb.textContent = 'Aktif hingga: ' + formatted;
     }
   };
 
-  function muatPaketKeEditor(paketId) {
-    const list = getPaketList();
-    const target = list.find(p => p.id === paketId) || list[0];
-    if (!target) return;
-
-    activePaketId = target.id;
-    if (byId('paketJudul')) byId('paketJudul').value = target.judul || '';
-    if (byId('paketKelas')) byId('paketKelas').value = target.kelas || 'Kelas 6';
-    if (byId('paketDurasi')) byId('paketDurasi').value = target.durasi || 90;
-    if (byId('paketBatasAkhir')) byId('paketBatasAkhir').value = target.batasAkhir || '';
-    draftSoal = Array.isArray(target.soal) ? JSON.parse(JSON.stringify(target.soal)) : [];
-
-    window.__pwPreviewDeadlineValidation();
-    renderEditorSoal();
-    renderDaftarPaketGuru();
+  function getFilteredPaketListForStudent(kelasFilterVal) {
+    const all = getAllPaketList();
+    if (!kelasFilterVal || kelasFilterVal === 'Semua') return all;
+    return all.filter(p => (p.kelas || 'Kelas 6') === kelasFilterVal);
   }
 
-  window.pilihPaketUntukDiedit = function(paketId) {
-    muatPaketKeEditor(paketId);
-  };
+  function refreshDropdownPaket(preferredId) {
+    const sel = byId('pilihPaketUjian');
+    const filterEl = byId('filterKelasUjian');
+    if (!sel) return;
+    const filterVal = filterEl ? filterEl.value : 'Semua';
+    const list = getFilteredPaketListForStudent(filterVal);
 
-  window.buatPaketUjianBaru = function() {
-    const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const defaultKelas = (sess.role === 'Wali Kelas' && sess.kelas) ? sess.kelas : 'Kelas 6';
-    const newId = 'paket_' + Date.now();
-    const paketBaru = {
-      id: newId,
-      judul: 'Paket Ujian Baru (' + defaultKelas + ')',
-      kelas: defaultKelas,
-      durasi: 60,
-      batasAkhir: '',
-      soal: [
-        {
-          id: 'q_' + Date.now(),
-          tipe: 'pg',
-          teks: '',
-          gambar: '',
-          opsi: { A: '', B: '', C: '', D: '' },
-          kunci: 'A'
-        }
-      ]
-    };
-    const list = getPaketList();
-    list.unshift(paketBaru);
-    savePaketList(list);
-    muatPaketKeEditor(newId);
-    refreshDropdownPaket(newId);
-    updateDashboardStats();
-  };
-
-  window.hapusPaketUjian = function(paketId) {
-    const list = getPaketList();
-    if (list.length <= 1) {
-      alert('Minimal harus tersisa 1 paket ujian di dalam sistem.');
-      return;
-    }
-    const next = list.filter(p => p.id !== paketId);
-    savePaketList(next);
-    if (activePaketId === paketId) {
-      muatPaketKeEditor(next[0].id);
-    } else {
-      renderDaftarPaketGuru();
-    }
-    refreshDropdownPaket();
-    updateDashboardStats();
-  };
-
-  function renderDaftarPaketGuru() {
-    const box = byId('daftarPaketUjianGuru');
-    if (!box) return;
-    const filterKelas = (byId('filterKelasPaketGuru')?.value || 'Semua');
-    const list = getPaketList();
-    const filtered = list.filter(p => filterKelas === 'Semua' || (p.kelas || 'Kelas 6') === filterKelas);
-
-    if (filtered.length === 0) {
-      box.innerHTML = '<div style="font-size:0.82rem;color:var(--pw-muted);">Belum ada paket ujian untuk filter kelas ini.</div>';
+    if (list.length === 0) {
+      sel.innerHTML = '<option value="">-- Tidak ada paket ujian untuk filter ini --</option>';
+      window.__pwRenderPaketDeadlineInfo();
       return;
     }
 
-    box.innerHTML = filtered.map(p => {
-      const isSelected = p.id === activePaketId;
-      const expired = isPaketExpired(p);
-      return `
-        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;margin-bottom:6px;border-radius:10px;background:#ffffff;border:${isSelected ? '1.5px solid var(--pw-primary)' : '1px solid var(--pw-border)'};">
-          <div>
-            <strong>${escapeHtml(p.judul)}</strong>
-            <span class="pw-pill pw-pill-pg" style="margin-left:4px;">${escapeHtml(p.kelas || 'Kelas 6')}</span>
-            <span class="pw-pill pw-pill-esai">${(p.soal || []).length} Soal • ${p.durasi} Menit</span>
-            ${p.batasAkhir ? `<div style="font-size:0.75rem;color:${expired ? 'var(--pw-danger)' : 'var(--pw-muted)'};margin-top:2px;">Batas: ${escapeHtml(formatBatasAkhirText(p.batasAkhir))} ${expired ? '(Kedaluwarsa)' : ''}</div>` : ''}
-          </div>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="pw-btn ${isSelected ? 'pw-btn-primary' : 'pw-btn-outline'} pw-btn-sm" onclick="pilihPaketUntukDiedit('${escapeHtml(p.id)}')">${isSelected ? 'Sedang Diedit' : 'Pilih / Edit'}</button>
-            <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusPaketUjian('${escapeHtml(p.id)}')">Hapus</button>
-          </div>
-        </div>
-      `;
+    const targetId = preferredId || activePaketId || list[0].id;
+    sel.innerHTML = list.map(p => {
+      const st = getPaketDeadlineStatus(p);
+      const jmlSoal = Array.isArray(p.soal) ? p.soal.length : 0;
+      const statusTag = st.expired ? ' [DITUTUP]' : '';
+      return `<option value="${escapeHtml(String(p.id))}">${escapeHtml(p.judul)} — ${escapeHtml(p.kelas || 'Kelas 6')} (${jmlSoal} soal, ${p.durasiMenit || 90} mnt)${statusTag}</option>`;
     }).join('');
+
+    const existsInFiltered = list.some(p => String(p.id) === String(targetId));
+    sel.value = existsInFiltered ? String(targetId) : String(list[0].id);
+    window.__pwRenderPaketDeadlineInfo();
   }
-  window.renderDaftarPaketGuru = renderDaftarPaketGuru;
 
   window.__pwSyncFilterKelasFromPeserta = function() {
-    const pesertaKelas = byId('pesertaKelas')?.value || 'Kelas 6';
+    const pesertaKelas = byId('pesertaKelas');
     const filterEl = byId('filterKelasUjian');
-    if (filterEl) {
-      filterEl.value = pesertaKelas;
+    if (!pesertaKelas || !filterEl) return;
+    const chosen = pesertaKelas.value;
+    const hasClassPaket = getAllPaketList().some(p => (p.kelas || 'Kelas 6') === chosen);
+    if (hasClassPaket && filterEl.value !== 'Semua') {
+      filterEl.value = chosen;
       refreshDropdownPaket();
     }
   };
@@ -5972,78 +5982,143 @@
   window.__pwRenderPaketDeadlineInfo = function() {
     const infoEl = byId('paketDeadlineInfo');
     const sel = byId('pilihPaketUjian');
-    const btnMulai = byId('btnMulaiUjian');
+    const btnStart = byId('btnMulaiUjian');
     if (!infoEl || !sel) return;
 
-    const list = getPaketList();
-    const paket = list.find(p => p.id === sel.value);
+    const all = getAllPaketList();
+    const paket = all.find(p => String(p.id) === String(sel.value));
     if (!paket) {
-      infoEl.textContent = 'Tidak ada paket ujian tersedia pada filter kelas ini.';
-      if (btnMulai) btnMulai.disabled = true;
+      infoEl.innerHTML = 'Pilih paket ujian yang tersedia.';
+      if (btnStart) btnStart.disabled = true;
       return;
     }
 
-    const expired = isPaketExpired(paket);
-    if (expired) {
-      infoEl.style.color = 'var(--pw-danger)';
-      infoEl.innerHTML = '&#9888;&#65039; <strong>Batas Waktu Paket Berakhir:</strong> Paket ini ditutup pada ' + escapeHtml(formatBatasAkhirText(paket.batasAkhir)) + '.';
-      if (btnMulai) btnMulai.disabled = true;
-    } else {
-      infoEl.style.color = 'var(--pw-muted)';
-      infoEl.textContent = 'Sasaran: ' + (paket.kelas || 'Kelas 6') + ' • Jumlah Soal: ' + (paket.soal || []).length + ' • Durasi: ' + paket.durasi + ' menit' + (paket.batasAkhir ? ' • Batas akhir: ' + formatBatasAkhirText(paket.batasAkhir) : '');
-      if (btnMulai) btnMulai.disabled = false;
-    }
+    const st = getPaketDeadlineStatus(paket);
+    const jmlPG = (paket.soal || []).filter(q => (q.tipe || 'pg') === 'pg').length;
+    const jmlEsai = (paket.soal || []).filter(q => q.tipe === 'esai').length;
+    infoEl.innerHTML = `<strong>Sasaran:</strong> ${escapeHtml(paket.kelas || 'Kelas 6')} • <strong>Komposisi:</strong> ${jmlPG} PG &amp; ${jmlEsai} Esai • <span style="color:${st.expired ? 'var(--pw-danger)' : 'var(--pw-accent)'};font-weight:700;">${escapeHtml(st.label)}</span>`;
+    if (btnStart) btnStart.disabled = st.expired;
   };
 
-  function refreshDropdownPaket(preferredId) {
-    const sel = byId('pilihPaketUjian');
-    if (!sel) return;
-    const filterKelas = byId('filterKelasUjian')?.value || 'Semua';
-    const list = getPaketList();
-
-    const filtered = list.filter(p => {
-      if (filterKelas === 'Semua') return true;
-      const pk = p.kelas || 'Kelas 6';
-      return pk === filterKelas || pk === 'Semua Kelas';
-    });
+  function renderDaftarPaketGuru() {
+    const box = byId('daftarPaketUjianGuru');
+    if (!box) return;
+    const list = getAllPaketList();
+    const filterVal = (byId('filterKelasPaketGuru') && byId('filterKelasPaketGuru').value) || 'Semua';
+    const filtered = filterVal === 'Semua'
+      ? list
+      : list.filter(p => (p.kelas || 'Kelas 6') === filterVal);
 
     if (filtered.length === 0) {
-      sel.innerHTML = '<option value="">-- Tidak ada paket ujian untuk ' + escapeHtml(filterKelas) + ' --</option>';
-    } else {
-      sel.innerHTML = filtered.map(p => {
-        const expLabel = isPaketExpired(p) ? ' [DITUTUP]' : '';
-        return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.judul)} [${escapeHtml(p.kelas || 'Kelas 6')}] (${(p.soal || []).length} Soal • ${p.durasi} Menit)${expLabel}</option>`;
-      }).join('');
-      if (preferredId && filtered.some(p => p.id === preferredId)) {
-        sel.value = preferredId;
-      }
+      box.innerHTML = '<div style="font-size:0.82rem;color:var(--pw-muted);">Belum ada paket ujian untuk filter kelas ini. Klik "+ Buat Paket Baru" untuk membuat paket baru.</div>';
+      return;
     }
-    window.__pwRenderPaketDeadlineInfo();
+
+    box.innerHTML = filtered.map(p => {
+      const isCurrent = String(p.id) === String(activePaketId);
+      const st = getPaketDeadlineStatus(p);
+      const jmlSoal = Array.isArray(p.soal) ? p.soal.length : 0;
+      return `
+        <div class="pw-feed-box" style="background:${isCurrent ? '#eff6ff' : '#ffffff'};border-color:${isCurrent ? '#93c5fd' : 'var(--pw-border)'};display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div>
+            <strong>${escapeHtml(p.judul)}</strong>
+            <span class="pw-pill pw-pill-pg">${escapeHtml(p.kelas || 'Kelas 6')}</span>
+            ${isCurrent ? '<span class="pw-pill pw-pill-esai">Sedang Diedit</span>' : ''}
+            <div style="font-size:0.76rem;color:var(--pw-muted);margin-top:2px;">
+              ${jmlSoal} soal • Durasi ${p.durasiMenit || 90} menit • ${escapeHtml(st.label)}
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" onclick="muatPaketKeEditor('${escapeHtml(String(p.id))}')">Edit Paket</button>
+            <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusPaketUjian('${escapeHtml(String(p.id))}')">Hapus</button>
+          </div>
+        </div>
+      `;
+    }).join('');
   }
 
-  window.tambahSatuSoal = function(tipe) {
-    draftSoal.push({
-      id: 'q_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
-      tipe: tipe,
-      teks: '',
-      gambar: '',
-      opsi: { A: '', B: '', C: '', D: '' },
-      kunci: 'A'
-    });
+  function loadPaketKeEditorObj(paket) {
+    if (!paket) return;
+    activePaketId = paket.id;
+    safeStorageSet(STORAGE_KEYS.paket, paket);
+    if (byId('paketJudul')) byId('paketJudul').value = paket.judul || '';
+    if (byId('paketKelas')) byId('paketKelas').value = paket.kelas || 'Kelas 6';
+    if (byId('paketDurasi')) byId('paketDurasi').value = paket.durasiMenit || 90;
+    if (byId('paketBatasAkhir')) byId('paketBatasAkhir').value = paket.batasAkhir || '';
+    draftSoal = Array.isArray(paket.soal) && paket.soal.length > 0
+      ? JSON.parse(JSON.stringify(paket.soal))
+      : createDefaultPaket(paket.id, paket.judul, paket.kelas, paket.durasiMenit).soal;
+    window.__pwPreviewDeadlineValidation();
     renderEditorSoal();
+    renderDaftarPaketGuru();
+    updateDashboardStats();
+  }
+
+  window.buatPaketUjianBaru = function() {
+    const list = getAllPaketList();
+    const newId = 'paket_' + Date.now();
+    const filterVal = (byId('filterKelasPaketGuru') && byId('filterKelasPaketGuru').value) || 'Kelas 6';
+    const defaultKelas = (filterVal !== 'Semua' && filterVal !== 'Semua Kelas') ? filterVal : 'Kelas 6';
+    const newPaket = {
+      id: newId,
+      judul: 'Paket Ujian Baru (' + defaultKelas + ')',
+      kelas: defaultKelas,
+      durasiMenit: 60,
+      batasAkhir: '',
+      soal: [
+        {
+          id: 1,
+          tipe: 'pg',
+          pertanyaan: 'Tuliskan pertanyaan pilihan ganda di sini...',
+          gambar: '',
+          opsi: { A: 'Pilihan A', B: 'Pilihan B', C: 'Pilihan C', D: 'Pilihan D' },
+          kunci: 'A'
+        }
+      ]
+    };
+    list.unshift(newPaket);
+    saveAllPaketList(list, newId);
+    loadPaketKeEditorObj(newPaket);
+    refreshDropdownPaket(newId);
   };
 
-  window.tambahBatchSoal = function() {
-    const target = parseInt(byId('jumlahBatchSoal').value, 10) || 1;
-    const tipeDefault = byId('kategoriImporDefault').value === 'esai' ? 'esai' : 'pg';
-    const kekurangan = Math.max(0, target - draftSoal.length);
-    const jumlahTambah = kekurangan > 0 ? kekurangan : target;
+  window.muatPaketKeEditor = function(paketId) {
+    const list = getAllPaketList();
+    const found = list.find(p => String(p.id) === String(paketId));
+    if (!found) return;
+    loadPaketKeEditorObj(found);
+  };
 
-    for (let i = 0; i < jumlahTambah; i++) {
+  window.hapusPaketUjian = function(paketId) {
+    const list = getAllPaketList();
+    if (list.length <= 1) {
+      alert('Minimal harus ada 1 paket ujian tersimpan di sistem.');
+      return;
+    }
+    const next = list.filter(p => String(p.id) !== String(paketId));
+    const nextActive = String(activePaketId) === String(paketId) ? next[0].id : activePaketId;
+    saveAllPaketList(next, nextActive);
+    loadPaketKeEditorObj(next.find(p => String(p.id) === String(nextActive)) || next[0]);
+    refreshDropdownPaket(nextActive);
+  };
+
+  function initPaketEditor() {
+    const list = getAllPaketList();
+    const savedActive = safeStorageGet(STORAGE_KEYS.paket, null);
+    const chosen = (savedActive && list.find(p => String(p.id) === String(savedActive.id))) || list[0];
+    loadPaketKeEditorObj(chosen);
+    refreshDropdownPaket(chosen.id);
+    renderDaftarPaketGuru();
+  }
+
+  window.tambahBatchSoal = function() {
+    const jml = Math.max(1, Math.min(100, parseInt(byId('jumlahBatchSoal').value, 10) || 5));
+    for (let i = 0; i < jml; i++) {
+      const nextNum = draftSoal.length + 1;
       draftSoal.push({
-        id: 'q_' + Date.now() + '_' + i + '_' + Math.floor(Math.random() * 1000),
-        tipe: tipeDefault,
-        teks: '',
+        id: Date.now() + i,
+        tipe: 'pg',
+        pertanyaan: 'Soal Ujian Nasional nomor ' + nextNum + '...',
         gambar: '',
         opsi: { A: '', B: '', C: '', D: '' },
         kunci: 'A'
@@ -6052,41 +6127,41 @@
     renderEditorSoal();
   };
 
-  window.ubahTipeSoal = function(idx, tipeBaru) {
-    if (!draftSoal[idx]) return;
-    draftSoal[idx].tipe = tipeBaru;
+  window.tambahSatuSoal = function(tipe) {
+    const nextNum = draftSoal.length + 1;
+    draftSoal.push({
+      id: Date.now() + Math.floor(Math.random() * 1000),
+      tipe: tipe === 'esai' ? 'esai' : 'pg',
+      pertanyaan: tipe === 'esai' ? 'Pertanyaan esai nomor ' + nextNum + '...' : 'Pertanyaan pilihan ganda nomor ' + nextNum + '...',
+      gambar: '',
+      opsi: { A: '', B: '', C: '', D: '' },
+      kunci: 'A'
+    });
     renderEditorSoal();
   };
 
-  window.hapusSoal = function(idx) {
+  window.hapusSoalDraft = function(idx) {
     draftSoal.splice(idx, 1);
     renderEditorSoal();
   };
 
+  window.updateSoalField = function(idx, field, val) {
+    if (!draftSoal[idx]) return;
+    draftSoal[idx][field] = val;
+  };
+
+  window.updateOpsiField = function(idx, optKey, val) {
+    if (!draftSoal[idx]) return;
+    if (!draftSoal[idx].opsi) draftSoal[idx].opsi = { A: '', B: '', C: '', D: '' };
+    draftSoal[idx].opsi[optKey] = val;
+  };
+
   window.unggahGambarSoal = function(inputEl, idx) {
-    const file = inputEl.files && inputEl.files[0];
-    if (!file || !draftSoal[idx]) return;
-    const reader = new FileReader();
-    reader.onload = function(e) {
-      const img = new Image();
-      img.onload = function() {
-        const maxW = 680;
-        let w = img.width;
-        let h = img.height;
-        if (w > maxW) {
-          h = Math.round((h * maxW) / w);
-          w = maxW;
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-        draftSoal[idx].gambar = canvas.toDataURL('image/jpeg', 0.72);
-        renderEditorSoal();
-      };
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
+    if (!draftSoal[idx]) return;
+    prosesUnggahFoto(inputEl, null, null, function(compressedDataUrl) {
+      draftSoal[idx].gambar = compressedDataUrl;
+      renderEditorSoal();
+    });
   };
 
   window.hapusGambarSoal = function(idx) {
@@ -6098,384 +6173,338 @@
   function renderEditorSoal() {
     const container = byId('editorSoalList');
     if (!container) return;
-
     if (draftSoal.length === 0) {
-      container.innerHTML = '<div class="pw-alert">Belum ada soal dalam paket ini. Klik "+ Tambah Soal" atau unggah file soal di atas.</div>';
+      container.innerHTML = '<div class="pw-subtext">Belum ada butir soal. Klik "+ Tambah Soal" atau unggah file soal.</div>';
       return;
     }
 
     container.innerHTML = draftSoal.map((q, idx) => {
-      const isPG = q.tipe === 'pg';
-      const safeImg = sanitizeImageSrc(q.gambar);
+      const isPG = (q.tipe || 'pg') === 'pg';
+      const safeGambar = sanitizeImageSrc(q.gambar);
       return `
         <div class="pw-q-card">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
             <div>
-              <strong>Soal No. ${idx + 1}</strong>
+              <strong>Soal #${idx + 1}</strong>
               <span class="pw-pill ${isPG ? 'pw-pill-pg' : 'pw-pill-esai'}">${isPG ? 'Pilihan Ganda' : 'Jawaban Esai'}</span>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <select class="pw-select" style="padding:5px 8px;font-size:0.82rem;width:auto;" onchange="ubahTipeSoal(${idx}, this.value)">
-                <option value="pg" ${isPG ? 'selected' : ''}>Pilihan Ganda</option>
-                <option value="esai" ${!isPG ? 'selected' : ''}>Jawaban Esai</option>
-              </select>
-              <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusSoal(${idx})">Hapus</button>
-            </div>
+            <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusSoalDraft(${idx})">Hapus</button>
           </div>
 
-          <label class="pw-label">Pertanyaan / Narasi Soal</label>
-          <textarea class="pw-textarea" rows="2" placeholder="Ketik teks pertanyaan di sini..." oninput="draftSoal[${idx}].teks = this.value">${escapeHtml(q.teks)}</textarea>
+          <div style="margin-bottom:8px;">
+            <label class="pw-label">Teks Pertanyaan</label>
+            <textarea class="pw-textarea" rows="2" oninput="updateSoalField(${idx}, 'pertanyaan', this.value)">${escapeHtml(q.pertanyaan || '')}</textarea>
+          </div>
 
-          <div style="margin-top:8px;">
+          <div style="margin-bottom:10px;">
             <label class="pw-label">Gambar Pendukung Soal (Opsional)</label>
             <input type="file" class="pw-input" accept="image/*" onchange="unggahGambarSoal(this, ${idx})">
-            ${safeImg ? `
-              <img src="${safeImg}" class="pw-img-preview" alt="Gambar Soal ${idx + 1}">
-              <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" style="margin-top:6px;" onclick="hapusGambarSoal(${idx})">Hapus Gambar</button>
+            ${safeGambar ? `
+              <div style="margin-top:6px;">
+                <img src="${safeGambar}" class="pw-img-preview" alt="Gambar Soal ${idx + 1}">
+                <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" style="margin-top:6px;" onclick="hapusGambarSoal(${idx})">Hapus Gambar Soal</button>
+              </div>
             ` : ''}
           </div>
 
           ${isPG ? `
-            <div style="margin-top:10px;">
-              <label class="pw-label">Pilihan Jawaban (A - D)</label>
-              ${['A', 'B', 'C', 'D'].map(huruf => `
+            <div class="pw-grid pw-grid-2">
+              ${['A', 'B', 'C', 'D'].map(k => `
                 <div class="pw-opt-row">
-                  <div class="pw-opt-badge">${huruf}</div>
-                  <input type="text" class="pw-input" placeholder="Teks jawaban ${huruf}..." value="${escapeHtml(q.opsi[huruf] || '')}" oninput="draftSoal[${idx}].opsi['${huruf}'] = this.value">
+                  <div class="pw-opt-badge">${k}</div>
+                  <input type="text" class="pw-input" placeholder="Pilihan ${k}" value="${escapeHtml((q.opsi && q.opsi[k]) || '')}" oninput="updateOpsiField(${idx}, '${k}', this.value)">
                 </div>
               `).join('')}
-              <div style="margin-top:8px;">
-                <label class="pw-label">Kunci Jawaban Benar</label>
-                <select class="pw-select" style="max-width:160px;" onchange="draftSoal[${idx}].kunci = this.value">
-                  ${['A', 'B', 'C', 'D'].map(h => `<option value="${h}" ${q.kunci === h ? 'selected' : ''}>Opsi ${h}</option>`).join('')}
-                </select>
-              </div>
+            </div>
+            <div style="margin-top:10px;max-width:220px;">
+              <label class="pw-label">Kunci Jawaban Benar</label>
+              <select class="pw-select" onchange="updateSoalField(${idx}, 'kunci', this.value)">
+                ${['A', 'B', 'C', 'D'].map(k => `<option value="${k}" ${(q.kunci || 'A') === k ? 'selected' : ''}>Kunci ${k}</option>`).join('')}
+              </select>
             </div>
           ` : `
-            <div style="margin-top:8px;font-size:0.82rem;color:var(--pw-accent);font-weight:600;">
-              Mode Esai: Siswa mengetikkan jawaban uraian langsung melalui keyboard HP/perangkat saat ujian berlangsung.
-            </div>
+            <div class="pw-subtext" style="margin-bottom:0;">Soal esai akan dijawab langsung oleh peserta ujian menggunakan papan ketik HP.</div>
           `}
         </div>
       `;
     }).join('');
   }
 
-  function decodeXmlEntities(str) {
-    return str
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'");
-  }
-
-  function findEndOfCentralDirectory(bytes) {
-    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
-      if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
-  async function extractTextFromDocxArrayBuffer(arrayBuffer) {
-    const bytes = new Uint8Array(arrayBuffer);
-    const view = new DataView(arrayBuffer);
-    const eocdOffset = findEndOfCentralDirectory(bytes);
-    if (eocdOffset < 0) {
-      throw new Error('Berkas .docx tidak valid (EOCD ZIP tidak ditemukan).');
-    }
-
-    const totalEntries = view.getUint16(eocdOffset + 10, true);
-    const cdOffset = view.getUint32(eocdOffset + 16, true);
-    let ptr = cdOffset;
-    const decoder = new TextDecoder('utf-8');
-
-    for (let i = 0; i < totalEntries && ptr + 46 <= bytes.length; i++) {
-      if (view.getUint32(ptr, true) !== 0x02014b50) break;
-      const compression = view.getUint16(ptr + 10, true);
-      const compSize = view.getUint32(ptr + 20, true);
-      const fileNameLen = view.getUint16(ptr + 28, true);
-      const extraLen = view.getUint16(ptr + 30, true);
-      const commentLen = view.getUint16(ptr + 32, true);
-      const localHeaderOffset = view.getUint32(ptr + 42, true);
-      const fileName = decoder.decode(bytes.slice(ptr + 46, ptr + 46 + fileNameLen));
-
-      if (fileName === 'word/document.xml') {
-        const localNameLen = view.getUint16(localHeaderOffset + 26, true);
-        const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
-        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-        const compressedData = bytes.slice(dataStart, dataStart + compSize);
-
-        let xmlText = '';
-        if (compression === 0) {
-          xmlText = decoder.decode(compressedData);
-        } else if (compression === 8 && typeof DecompressionStream !== 'undefined') {
-          const ds = new DecompressionStream('deflate-raw');
-          const writer = ds.writable.getWriter();
-          writer.write(compressedData);
-          writer.close();
-          const decompressedBuf = await new Response(ds.readable).arrayBuffer();
-          xmlText = decoder.decode(decompressedBuf);
-        } else {
-          throw new Error('Browser tidak mendukung dekompresi DEFLATE untuk .docx.');
-        }
-
-        const withNewlines = xmlText
-          .replace(/<\/w:p>/g, '\n')
-          .replace(/<\/w:tr>/g, '\n')
-          .replace(/<w:br[^>]*\/>/g, '\n')
-          .replace(/<[^>]+>/g, '');
-        return decodeXmlEntities(withNewlines);
-      }
-
-      ptr += 46 + fileNameLen + extraLen + commentLen;
-    }
-
-    throw new Error('Konten word/document.xml tidak ditemukan di dalam file .docx.');
-  }
-
-  window.bacaFileSoalOtomatis = async function(inputEl) {
-    const file = inputEl.files && inputEl.files[0];
+  window.bacaFileSoalOtomatis = function(inputEl) {
+    const file = inputEl && inputEl.files ? inputEl.files[0] : null;
     if (!file) return;
-    const ext = file.name.split('.').pop().toLowerCase();
 
-    if (ext === 'docx') {
-      try {
-        const buf = await file.arrayBuffer();
-        const extractedText = await extractTextFromDocxArrayBuffer(buf);
-        byId('teksSoalMentah').value = extractedText;
-        uraikanTeksKeSoal();
-      } catch (err) {
-        alert('Gagal membaca file .docx: ' + (err && err.message ? err.message : 'Format tidak dikenali'));
-      }
-      return;
-    }
-
+    const lowerName = file.name.toLowerCase();
     const reader = new FileReader();
+
     reader.onload = function(e) {
-      const content = e.target.result || '';
-      if (ext === 'json') {
+      const bufferOrText = e.target.result;
+      if (lowerName.endsWith('.docx') && bufferOrText instanceof ArrayBuffer) {
         try {
-          const parsed = JSON.parse(content);
-          const arr = Array.isArray(parsed) ? parsed : (parsed.soal || []);
-          arr.forEach((item, idx) => {
-            draftSoal.push({
-              id: 'q_imp_' + Date.now() + '_' + idx,
-              tipe: item.tipe === 'esai' ? 'esai' : 'pg',
-              teks: item.teks || item.pertanyaan || '',
-              gambar: item.gambar || '',
-              opsi: item.opsi || { A: '', B: '', C: '', D: '' },
-              kunci: item.kunci || 'A'
-            });
-          });
-          renderEditorSoal();
-          alert('Berhasil mengimpor ' + arr.length + ' soal dari file JSON.');
-          return;
-        } catch (err) {}
+          const bytes = new Uint8Array(bufferOrText);
+          const decoder = new TextDecoder('utf-8', { fatal: false });
+          const rawXml = decoder.decode(bytes);
+          const textMatches = rawXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+          const extracted = textMatches
+            .map(tag => tag.replace(/<[^>]+>/g, ''))
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const textarea = byId('teksSoalMentah');
+          if (textarea) {
+            textarea.value = extracted || 'Teks .docx terdeteksi. Silakan salin/tempel isi naskah soal bila diperlukan.';
+          }
+          uraikanTeksKeSoal();
+        } catch (err) {
+          alert('Gagal membaca file .docx. Silakan simpan sebagai .txt atau tempel teks soal secara langsung.');
+        }
+        return;
       }
-      byId('teksSoalMentah').value = content;
+
+      const rawText = String(bufferOrText || '');
+      if (lowerName.endsWith('.json')) {
+        try {
+          const parsed = JSON.parse(rawText);
+          if (Array.isArray(parsed)) {
+            draftSoal = parsed.map((item, i) => ({
+              id: Date.now() + i,
+              tipe: item.tipe === 'esai' ? 'esai' : 'pg',
+              pertanyaan: item.pertanyaan || item.soal || ('Soal ' + (i + 1)),
+              gambar: sanitizeImageSrc(item.gambar) || '',
+              opsi: item.opsi || { A: '', B: '', C: '', D: '' },
+              kunci: (item.kunci || 'A').toUpperCase()
+            }));
+            renderEditorSoal();
+            alert('Berhasil mengimpor ' + draftSoal.length + ' soal dari file JSON.');
+            return;
+          }
+        } catch (eJson) {}
+      }
+
+      const textarea = byId('teksSoalMentah');
+      if (textarea) textarea.value = rawText;
       uraikanTeksKeSoal();
     };
-    reader.readAsText(file);
+
+    if (lowerName.endsWith('.docx')) {
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.readAsText(file, 'UTF-8');
+    }
   };
 
   window.uraikanTeksKeSoal = function() {
-    const raw = (byId('teksSoalMentah').value || '').trim();
-    const mode = byId('kategoriImporDefault').value;
+    const raw = (byId('teksSoalMentah') && byId('teksSoalMentah').value || '').trim();
+    const modeKategori = (byId('kategoriImporDefault') && byId('kategoriImporDefault').value) || 'auto';
     if (!raw) {
-      alert('Tempel teks soal atau unggah file soal terlebih dahulu.');
+      alert('Tempelkan naskah soal terlebih dahulu atau pilih file soal.');
       return;
     }
 
     const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    const parsedItems = [];
-    let current = null;
+    const parsedQuestions = [];
+    let currentQ = null;
 
-    lines.forEach(line => {
-      const matchNomor = line.match(/^(\d+)[\.\)]\s*(.+)$/);
-      const matchOpsi = line.match(/^([A-Da-d])[\.\)]\s*(.+)$/);
-      const matchKunci = line.match(/^(?:Kunci|Jawaban)\s*[:\-]\s*([A-Da-d])/i);
+    const qStartRegex = /^(?:soal\s*)?\d+[\).\:]\s*(.+)$/i;
+    const optRegex = /^([A-Da-d])[\).\:]\s*(.+)$/;
+    const keyRegex = /^(?:kunci(?:\s*jawaban)?|jawaban)\s*[:=]\s*([A-Da-d])$/i;
 
-      if (matchNomor && !matchOpsi) {
-        if (current) parsedItems.push(current);
-        current = {
-          id: 'q_auto_' + Date.now() + '_' + parsedItems.length,
-          tipe: mode === 'esai' ? 'esai' : 'pg',
-          teks: matchNomor[2],
+    for (const line of lines) {
+      const keyMatch = line.match(keyRegex);
+      if (keyMatch && currentQ) {
+        currentQ.kunci = keyMatch[1].toUpperCase();
+        currentQ.tipe = 'pg';
+        continue;
+      }
+
+      const optMatch = line.match(optRegex);
+      if (optMatch && currentQ) {
+        const letter = optMatch[1].toUpperCase();
+        currentQ.opsi[letter] = optMatch[2].trim();
+        currentQ.tipe = 'pg';
+        continue;
+      }
+
+      const qMatch = line.match(qStartRegex);
+      if (qMatch) {
+        if (currentQ) parsedQuestions.push(currentQ);
+        currentQ = {
+          id: Date.now() + parsedQuestions.length,
+          tipe: 'esai',
+          pertanyaan: qMatch[1].trim(),
           gambar: '',
           opsi: { A: '', B: '', C: '', D: '' },
-          kunci: 'A',
-          hasOpsi: false
+          kunci: 'A'
         };
-      } else if (matchOpsi && current) {
-        const huruf = matchOpsi[1].toUpperCase();
-        current.opsi[huruf] = matchOpsi[2];
-        current.hasOpsi = true;
-      } else if (matchKunci && current) {
-        current.kunci = matchKunci[1].toUpperCase();
-      } else if (current) {
-        current.teks += ' ' + line;
+      } else if (currentQ) {
+        currentQ.pertanyaan += ' ' + line;
       } else {
-        current = {
-          id: 'q_auto_' + Date.now() + '_' + parsedItems.length,
-          tipe: mode === 'esai' ? 'esai' : 'pg',
-          teks: line,
+        currentQ = {
+          id: Date.now() + parsedQuestions.length,
+          tipe: 'esai',
+          pertanyaan: line,
           gambar: '',
           opsi: { A: '', B: '', C: '', D: '' },
-          kunci: 'A',
-          hasOpsi: false
+          kunci: 'A'
         };
       }
-    });
-    if (current) parsedItems.push(current);
+    }
+    if (currentQ) parsedQuestions.push(currentQ);
 
-    parsedItems.forEach(item => {
-      if (mode === 'auto') {
-        item.tipe = item.hasOpsi ? 'pg' : 'esai';
+    if (parsedQuestions.length === 0) {
+      alert('Tidak ada butir soal yang berhasil dikenali dari naskah.');
+      return;
+    }
+
+    parsedQuestions.forEach(q => {
+      const hasAnyOption = ['A', 'B', 'C', 'D'].some(k => Boolean(q.opsi[k]));
+      if (modeKategori === 'pg') {
+        q.tipe = 'pg';
+      } else if (modeKategori === 'esai') {
+        q.tipe = 'esai';
       } else {
-        item.tipe = mode;
+        q.tipe = hasAnyOption ? 'pg' : 'esai';
       }
-      delete item.hasOpsi;
-      draftSoal.push(item);
     });
 
+    draftSoal = parsedQuestions;
     renderEditorSoal();
-    alert('Berhasil menguraikan ' + parsedItems.length + ' soal ke dalam editor!');
+    alert('Berhasil menguraikan ' + draftSoal.length + ' butir soal ke editor.');
   };
 
   window.publikasikanPaketUjian = function() {
-    const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
-    if (!perms.canManageSoal) {
-      alert('Anda tidak memiliki izin mempublikasikan paket soal.');
-      return;
-    }
+    const judul = (byId('paketJudul').value || '').trim() || 'Ujian Nasional SDN PANCAWATI';
+    const kelas = byId('paketKelas').value || 'Kelas 6';
+    const durasiMenit = Math.max(5, Math.min(240, parseInt(byId('paketDurasi').value, 10) || 90));
+    const batasAkhir = (byId('paketBatasAkhir') && byId('paketBatasAkhir').value) ? byId('paketBatasAkhir').value.trim() : '';
 
-    const judul = (byId('paketJudul').value || '').trim();
-    const kelas = (perms.wali && sess.kelas) ? sess.kelas : (byId('paketKelas').value || 'Kelas 6');
-    const durasi = parseInt(byId('paketDurasi').value, 10);
-    const batasAkhir = (byId('paketBatasAkhir')?.value || '').trim();
-    const paketId = activePaketId || ('paket_' + Date.now());
-
-    const paketData = {
-      id: paketId,
+    const paketObj = {
+      id: activePaketId || ('paket_' + Date.now()),
       judul: judul,
       kelas: kelas,
-      durasi: durasi,
+      durasiMenit: durasiMenit,
       batasAkhir: batasAkhir,
-      soal: draftSoal,
-      updatedAt: new Date().toISOString()
+      soal: draftSoal.length > 0 ? draftSoal : createDefaultPaket('paket_default', judul, kelas, durasiMenit).soal
     };
 
-    const hasilValidasi = validasiFormatPaketUjian(paketData);
-    if (!hasilValidasi.valid) {
-      alert('Validasi Paket Ujian Gagal:\n• ' + hasilValidasi.errors.join('\n• '));
+    const validation = validatePaketDraft(paketObj);
+    if (!validation.valid) {
+      alert('Paket belum valid:\n- ' + validation.errors.join('\n- '));
       return;
     }
 
-    const list = getPaketList();
-    const idx = list.findIndex(p => p.id === paketId);
+    const list = getAllPaketList();
+    const idx = list.findIndex(p => String(p.id) === String(paketObj.id));
     if (idx !== -1) {
-      list[idx] = paketData;
+      list[idx] = paketObj;
     } else {
-      list.unshift(paketData);
+      list.unshift(paketObj);
     }
-    activePaketId = paketId;
-    savePaketList(list);
-    kirimKeAppsScript('publikasikanPaketUjian', paketData);
-    refreshDropdownPaket(paketId);
+
+    saveAllPaketList(list, paketObj.id);
+    kirimKeAppsScript('publikasikanPaketUjian', paketObj);
+    refreshDropdownPaket(paketObj.id);
     renderDaftarPaketGuru();
     updateDashboardStats();
-    alert('Paket ujian "' + paketData.judul + '" (' + kelas + ', ' + draftSoal.length + ' soal) berhasil divalidasi, disimpan & disinkronkan!');
+
+    const warnText = validation.warnings.length > 0 ? '\n\nCatatan: ' + validation.warnings.join(' ') : '';
+    alert('Paket "' + judul + '" (' + paketObj.soal.length + ' soal) berhasil disimpan, dipublikasikan, dan disinkronkan!' + warnText);
   };
 
   window.mulaiUjianNasional = function() {
-    const nama = byId('pesertaNama').value.trim();
-    const kelas = byId('pesertaKelas').value;
-    const selectedPaketId = byId('pilihPaketUjian').value;
-
+    const nama = (byId('pesertaNama').value || '').trim();
+    const kelas = byId('pesertaKelas').value || 'Kelas 6';
     if (!nama) {
-      alert('Masukkan nama lengkap peserta ujian terlebih dahulu.');
+      alert('Silakan isi Nama Lengkap Peserta terlebih dahulu.');
+      byId('pesertaNama').focus();
       return;
     }
 
-    const list = getPaketList();
-    const paket = list.find(p => p.id === selectedPaketId);
-    if (!paket || !paket.soal || paket.soal.length === 0) {
-      alert('Paket soal ujian tidak ditemukan atau belum tersedia.');
+    const sel = byId('pilihPaketUjian');
+    const all = getAllPaketList();
+    const paket = (sel && all.find(p => String(p.id) === String(sel.value))) || all[0];
+    if (!paket || !Array.isArray(paket.soal) || paket.soal.length === 0) {
+      alert('Paket ujian tidak tersedia atau belum memiliki soal.');
       return;
     }
 
-    if (isPaketExpired(paket)) {
-      alert('Batas waktu pengerjaan paket "' + paket.judul + '" telah berakhir pada ' + formatBatasAkhirText(paket.batasAkhir) + '.');
+    const dlStatus = getPaketDeadlineStatus(paket);
+    if (dlStatus.expired) {
+      alert('Paket ujian ini sudah ditutup (' + dlStatus.label + '). Hubungi guru/admin untuk memperbarui batas waktu.');
       return;
     }
 
-    const autosaveKey = STORAGE_KEYS.autosave + '_' + paket.id;
-    const savedProgress = safeStorageGet(autosaveKey, null);
-    if (savedProgress && savedProgress.peserta === nama && savedProgress.paketId === paket.id) {
-      jawabanSiswaAktif = savedProgress.jawaban || {};
+    activePaketId = paket.id;
+    safeStorageSet(STORAGE_KEYS.paket, paket);
+    sesiUjianAktif = {
+      paketId: paket.id,
+      paketJudul: paket.judul,
+      nama: nama,
+      kelas: kelas
+    };
+
+    const savedAutosave = safeStorageGet(STORAGE_KEYS.autosave, null);
+    if (savedAutosave && savedAutosave.paketId === paket.id && savedAutosave.nama === nama && savedAutosave.answers) {
+      jawabanSiswaAktif = savedAutosave.answers;
     } else {
       jawabanSiswaAktif = {};
     }
 
     byId('unStartBox').style.display = 'none';
     byId('unExamRoom').style.display = 'block';
-    byId('examHeaderTitle').textContent = paket.judul + ' (' + (paket.kelas || 'Umum') + ')';
-    byId('examHeaderPeserta').textContent = 'Peserta: ' + nama + ' • ' + kelas + ' • Total ' + paket.soal.length + ' Soal';
+    byId('examHeaderTitle').textContent = paket.judul + ' (' + (paket.kelas || 'Kelas 6') + ')';
+    byId('examHeaderPeserta').textContent = 'Peserta: ' + nama + ' • Kelas: ' + kelas + ' • ' + dlStatus.label;
 
     renderSoalUjianSiswa(paket, nama, kelas);
-    mulaiTimerUjian(paket.durasi * 60, paket.batasAkhir);
+    mulaiTimerUjian((paket.durasiMenit || 90) * 60);
   };
 
-  function simpanAutosaveSiswa(paket, nama, kelas) {
-    if (!paket) return;
-    const autosaveKey = STORAGE_KEYS.autosave + '_' + paket.id;
-    safeStorageSet(autosaveKey, {
-      paketId: paket.id,
-      peserta: nama,
+  function simpanAutosaveJawaban(paketId, nama, kelas) {
+    safeStorageSet(STORAGE_KEYS.autosave, {
+      paketId: paketId,
+      nama: nama,
       kelas: kelas,
-      jawaban: jawabanSiswaAktif,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      answers: jawabanSiswaAktif
     });
   }
 
   function renderSoalUjianSiswa(paket, nama, kelas) {
     const container = byId('examQuestionsContainer');
+    if (!container) return;
+
     container.innerHTML = paket.soal.map((q, idx) => {
-      const jawabTersimpan = jawabanSiswaAktif[q.id] || '';
-      const isPG = q.tipe === 'pg';
-      const safeImg = sanitizeImageSrc(q.gambar);
+      const qKey = 'q_' + (q.id || idx);
+      const isPG = (q.tipe || 'pg') === 'pg';
+      const currentAns = jawabanSiswaAktif[qKey] || '';
+      const safeGambar = sanitizeImageSrc(q.gambar);
 
       return `
         <div class="pw-q-card">
           <div style="margin-bottom:6px;">
-            <strong>No. ${idx + 1}</strong>
-            <span class="pw-pill ${isPG ? 'pw-pill-pg' : 'pw-pill-esai'}">${isPG ? 'Pilihan Ganda' : 'Esai Keyboard HP'}</span>
+            <strong>Nomor ${idx + 1}</strong>
+            <span class="pw-pill ${isPG ? 'pw-pill-pg' : 'pw-pill-esai'}">${isPG ? 'Pilihan Ganda' : 'Esai'}</span>
           </div>
-          <div style="font-size:0.96rem;margin-bottom:8px;white-space:pre-line;">${escapeHtml(q.teks)}</div>
-          ${safeImg ? `<img src="${safeImg}" class="pw-img-preview" alt="Gambar Soal ${idx + 1}">` : ''}
+          <div style="font-size:0.96rem;font-weight:600;margin-bottom:8px;">${escapeHtml(q.pertanyaan || '')}</div>
+          ${safeGambar ? `<img src="${safeGambar}" class="pw-img-preview" style="margin-bottom:10px;" alt="Gambar Soal ${idx + 1}">` : ''}
 
           ${isPG ? `
-            <div style="margin-top:8px;">
-              ${['A', 'B', 'C', 'D'].map(h => {
-                const teksOpsi = q.opsi[h] || '';
-                if (!teksOpsi) return '';
-                const selected = jawabTersimpan === h;
+            <div>
+              ${['A', 'B', 'C', 'D'].map(optKey => {
+                const optText = (q.opsi && q.opsi[optKey]) || '';
+                const selected = currentAns === optKey;
                 return `
-                  <button type="button" class="pw-exam-opt-btn ${selected ? 'selected' : ''}" data-qid="${q.id}" data-opt="${h}" onclick="pilihJawabanPG('${q.id}', '${h}', this)">
-                    <span class="pw-opt-badge">${h}</span>
-                    <span>${escapeHtml(teksOpsi)}</span>
+                  <button type="button" class="pw-exam-opt-btn ${selected ? 'selected' : ''}" onclick="pilihJawabanPG('${qKey}', '${optKey}', this)">
+                    <span class="pw-opt-badge">${optKey}</span>
+                    <span>${escapeHtml(optText)}</span>
                   </button>
                 `;
               }).join('')}
             </div>
           ` : `
-            <div style="margin-top:8px;">
-              <label class="pw-label">Ketik Jawaban Esai Anda di Sini:</label>
-              <textarea class="pw-textarea" rows="3" placeholder="Ketik jawaban menggunakan keyboard HP/perangkat..." oninput="inputJawabanEsai('${q.id}', this.value)">${escapeHtml(jawabTersimpan)}</textarea>
+            <div>
+              <label class="pw-label">Jawaban Esai Anda (Otomatis Tersimpan):</label>
+              <textarea class="pw-textarea" rows="3" placeholder="Ketik jawaban esai di sini..." oninput="inputJawabanEsai('${qKey}', this.value)">${escapeHtml(currentAns)}</textarea>
             </div>
           `}
         </div>
@@ -6483,111 +6512,106 @@
     }).join('');
   }
 
-  window.pilihJawabanPG = function(qId, huruf, btnEl) {
-    jawabanSiswaAktif[qId] = huruf;
-    const parent = btnEl.parentElement;
-    parent.querySelectorAll('.pw-exam-opt-btn').forEach(b => b.classList.remove('selected'));
-    btnEl.classList.add('selected');
-
-    const selectedPaketId = byId('pilihPaketUjian').value;
-    const paket = getPaketList().find(p => p.id === selectedPaketId);
-    const nama = byId('pesertaNama').value.trim();
-    const kelas = byId('pesertaKelas').value;
-    simpanAutosaveSiswa(paket, nama, kelas);
-  };
-
-  window.inputJawabanEsai = function(qId, teks) {
-    jawabanSiswaAktif[qId] = teks;
-    const selectedPaketId = byId('pilihPaketUjian').value;
-    const paket = getPaketList().find(p => p.id === selectedPaketId);
-    const nama = byId('pesertaNama').value.trim();
-    const kelas = byId('pesertaKelas').value;
-    simpanAutosaveSiswa(paket, nama, kelas);
-  };
-
-  function mulaiTimerUjian(detikAwal, batasAkhirIso) {
-    if (timerInterval) clearInterval(timerInterval);
-    let sisa = detikAwal;
-    if (batasAkhirIso) {
-      const msSisaTenggat = Date.parse(batasAkhirIso) - Date.now();
-      if (!Number.isNaN(msSisaTenggat) && msSisaTenggat > 0) {
-        sisa = Math.min(sisa, Math.floor(msSisaTenggat / 1000));
-      }
+  window.pilihJawabanPG = function(qKey, optKey, btnEl) {
+    jawabanSiswaAktif[qKey] = optKey;
+    const parent = btnEl && btnEl.parentElement;
+    if (parent) {
+      parent.querySelectorAll('.pw-exam-opt-btn').forEach(b => b.classList.remove('selected'));
     }
+    if (btnEl) btnEl.classList.add('selected');
+    const nama = (sesiUjianAktif && sesiUjianAktif.nama) || (byId('pesertaNama') && byId('pesertaNama').value) || '';
+    const kelas = (sesiUjianAktif && sesiUjianAktif.kelas) || (byId('pesertaKelas') && byId('pesertaKelas').value) || 'Kelas 6';
+    const pId = (sesiUjianAktif && sesiUjianAktif.paketId) || activePaketId;
+    simpanAutosaveJawaban(pId, nama, kelas);
+  };
+
+  window.inputJawabanEsai = function(qKey, val) {
+    jawabanSiswaAktif[qKey] = val;
+    const nama = (sesiUjianAktif && sesiUjianAktif.nama) || (byId('pesertaNama') && byId('pesertaNama').value) || '';
+    const kelas = (sesiUjianAktif && sesiUjianAktif.kelas) || (byId('pesertaKelas') && byId('pesertaKelas').value) || 'Kelas 6';
+    const pId = (sesiUjianAktif && sesiUjianAktif.paketId) || activePaketId;
+    simpanAutosaveJawaban(pId, nama, kelas);
+  };
+
+  function mulaiTimerUjian(totalDetik) {
+    if (timerInterval) clearInterval(timerInterval);
+    let sisa = totalDetik;
     const timerBox = byId('examTimerBox');
 
-    function updateTampilanTimer() {
+    function tick() {
       const m = Math.floor(sisa / 60);
-      const s = sisa % 60;
-      timerBox.innerHTML = '&#9201;&#65039; ' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
-    }
-
-    updateTampilanTimer();
-    timerInterval = setInterval(function() {
-      sisa--;
+      const d = sisa % 60;
+      if (timerBox) {
+        timerBox.textContent = String(m).padStart(2, '0') + ':' + String(d).padStart(2, '0');
+      }
       if (sisa <= 0) {
         clearInterval(timerInterval);
         setorHasilUjianDaring(true);
         return;
       }
-      updateTampilanTimer();
-    }, 1000);
+      sisa--;
+    }
+
+    tick();
+    timerInterval = setInterval(tick, 1000);
   }
 
-  window.setorHasilUjianDaring = function(otomatisWaktuHabis) {
-    if (!otomatisWaktuHabis) {
-      if (!confirm('Apakah Anda yakin ingin menyetorkan hasil ujian sekarang?')) return;
-    }
+  window.setorHasilUjianDaring = function(otomatis) {
     if (timerInterval) clearInterval(timerInterval);
+    const all = getAllPaketList();
+    const targetId = (sesiUjianAktif && sesiUjianAktif.paketId) || activePaketId;
+    const paket = all.find(p => String(p.id) === String(targetId)) || safeStorageGet(STORAGE_KEYS.paket, all[0]);
+    const nama = (sesiUjianAktif && sesiUjianAktif.nama) || (byId('pesertaNama').value || '').trim() || 'Peserta';
+    const kelas = (sesiUjianAktif && sesiUjianAktif.kelas) || byId('pesertaKelas').value || 'Kelas 6';
 
-    const selectedPaketId = byId('pilihPaketUjian').value;
-    const paket = getPaketList().find(p => p.id === selectedPaketId) || { id: 'unknown', judul: 'Ujian Nasional', soal: [] };
-    const nama = byId('pesertaNama').value.trim();
-    const kelas = byId('pesertaKelas').value;
-
-    let totalPG = 0;
     let benarPG = 0;
-    const ringkasanEsai = [];
+    let totalPG = 0;
+    const esaiList = [];
 
-    paket.soal.forEach((q, idx) => {
-      const jwb = jawabanSiswaAktif[q.id] || '';
-      if (q.tipe === 'pg') {
+    (paket.soal || []).forEach((q, idx) => {
+      const qKey = 'q_' + (q.id || idx);
+      const ans = jawabanSiswaAktif[qKey] || '';
+      if ((q.tipe || 'pg') === 'pg') {
         totalPG++;
-        if (jwb === q.kunci) benarPG++;
+        if (ans && q.kunci && ans.toUpperCase() === String(q.kunci).toUpperCase()) {
+          benarPG++;
+        }
       } else {
-        ringkasanEsai.push('No.' + (idx + 1) + ': ' + (jwb || '(Kosong)'));
+        esaiList.push('No.' + (idx + 1) + ': ' + (ans || '(Kosong)'));
       }
     });
 
     const skorPG = totalPG > 0 ? Math.round((benarPG / totalPG) * 100) : 100;
-    const setoran = {
+    const rekapItem = {
       id: Date.now(),
       waktu: new Date().toLocaleString('id-ID'),
       nama: nama,
       kelas: kelas,
-      paketId: paket.id,
-      judulPaket: paket.judul,
-      skorPG: totalPG > 0 ? (skorPG + ' (' + benarPG + '/' + totalPG + ')') : 'Hanya Esai',
-      esai: ringkasanEsai.join(' | ') || '-'
+      paket: paket.judul,
+      skorPG: totalPG > 0 ? (skorPG + ' (' + benarPG + '/' + totalPG + ')') : '-',
+      esai: esaiList.join(' | ') || '-'
     };
 
-    const hasilList = safeStorageGet(STORAGE_KEYS.hasil, []);
-    hasilList.unshift(setoran);
-    safeStorageSet(STORAGE_KEYS.hasil, hasilList);
-    try { localStorage.removeItem(STORAGE_KEYS.autosave + '_' + paket.id); } catch (e) {}
+    const hasilArr = safeStorageGet(STORAGE_KEYS.hasil, []);
+    hasilArr.unshift(rekapItem);
+    safeStorageSet(STORAGE_KEYS.hasil, hasilArr);
+    try { localStorage.removeItem(STORAGE_KEYS.autosave); } catch (e) {}
 
-    kirimKeAppsScript('setorHasilUjian', setoran);
+    kirimKeAppsScript('setorHasilUjian', rekapItem);
 
     byId('unExamRoom').style.display = 'none';
     byId('unStartBox').style.display = 'block';
+    jawabanSiswaAktif = {};
+    sesiUjianAktif = null;
     renderTabelHasil();
     updateDashboardStats();
-    alert('Hasil ujian atas nama ' + nama + ' berhasil disetor dan dikirim ke pusat data sekolah!');
+
+    alert((otomatis ? 'Waktu ujian habis. ' : '') + 'Hasil ujian ' + nama + ' berhasil disetor! Skor PG: ' + rekapItem.skorPG);
   };
 
   window.batalUjian = function() {
-    if (!confirm('Keluar dari ruang ujian? Jawaban sementara tetap tersimpan otomatis.')) return;
     if (timerInterval) clearInterval(timerInterval);
+    sesiUjianAktif = null;
     byId('unExamRoom').style.display = 'none';
     byId('unStartBox').style.display = 'block';
   };
@@ -6595,40 +6619,44 @@
   function renderTabelHasil() {
     const tbody = byId('tabelHasilBody');
     if (!tbody) return;
-    const list = safeStorageGet(STORAGE_KEYS.hasil, []);
-    if (list.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--pw-muted);">Belum ada setoran hasil ujian.</td></tr>';
+    const hasilArr = safeStorageGet(STORAGE_KEYS.hasil, []);
+    if (hasilArr.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--pw-muted);">Belum ada hasil ujian daring yang disetorkan.</td></tr>';
       return;
     }
-    tbody.innerHTML = list.map(h => `
+    tbody.innerHTML = hasilArr.map(r => `
       <tr>
-        <td>${escapeHtml(h.waktu)}</td>
-        <td><strong>${escapeHtml(h.nama)}</strong></td>
-        <td>${escapeHtml(h.kelas)}</td>
-        <td>${escapeHtml(h.judulPaket)}</td>
-        <td><strong>${escapeHtml(h.skorPG)}</strong></td>
-        <td>${escapeHtml(h.esai)}</td>
+        <td>${escapeHtml(r.waktu)}</td>
+        <td><strong>${escapeHtml(r.nama)}</strong></td>
+        <td>${escapeHtml(r.kelas)}</td>
+        <td>${escapeHtml(r.paket)}</td>
+        <td><span class="pw-pill pw-pill-pg">${escapeHtml(r.skorPG)}</span></td>
+        <td>${escapeHtml(r.esai)}</td>
       </tr>
     `).join('');
   }
 
   window.eksporHasilCSV = function() {
-    const list = safeStorageGet(STORAGE_KEYS.hasil, []);
-    if (list.length === 0) {
-      alert('Belum ada data nilai untuk diunduh.');
+    const hasilArr = safeStorageGet(STORAGE_KEYS.hasil, []);
+    if (hasilArr.length === 0) {
+      alert('Belum ada data hasil ujian untuk diunduh.');
       return;
     }
-    const header = ['Waktu Setor', 'Nama Siswa', 'Kelas', 'Paket Ujian', 'Skor PG', 'Jawaban Esai'];
-    const rows = list.map(r => [r.waktu, r.nama, r.kelas, r.judulPaket, r.skorPG, r.esai].map(v => '"' + String(v).replace(/"/g, '""') + '"').join(','));
-    const csvContent = header.join(',') + '\n' + rows.join('\n');
+    const header = ['Waktu', 'Nama Siswa', 'Kelas', 'Paket Ujian', 'Skor PG', 'Jawaban Esai'];
+    const rows = hasilArr.map(r => [r.waktu, r.nama, r.kelas, r.paket, r.skorPG, r.esai]);
+    const csvContent = [header, ...rows]
+      .map(row => row.map(cell => '"' + String(cell || '').replace(/"/g, '""') + '"').join(','))
+      .join('\n');
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = 'Hasil_Ujian_SDN_PANCAWATI.csv';
+    link.href = url;
+    link.download = 'hasil_ujian_sdn_pancawati.csv';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // --- 9. KIP, MBG & BANSOS ---
@@ -6637,213 +6665,199 @@
     if (Array.isArray(existing) && existing.length > 0) return;
 
     const defaults = [
-      { id: 301, nama: 'Ahmad Fauzi', kelas: 'Kelas 1', jenis: 'KIP', nomor: 'KIP-3201884920', ket: 'Aktif - Pencairan Tahap 1', statusPenyaluran: 'tersalurkan' },
-      { id: 302, nama: 'Nadia Putri', kelas: 'Kelas 1', jenis: 'MBG', nomor: 'MBG-SDNP-012', ket: 'Paket Makan Bergizi Harian (Non-Alergi)', statusPenyaluran: 'tersalurkan' },
-      { id: 303, nama: 'Rizky Pratama', kelas: 'Kelas 6', jenis: 'KIP', nomor: 'KIP-3201884955', ket: 'Aktif - Kelas Akhir', statusPenyaluran: 'tersalurkan' },
-      { id: 304, nama: 'Siti Aisyah', kelas: 'Kelas 4', jenis: 'Bansos', nomor: 'PKH-3201992011', ket: 'Penerima PKH / BPNT Keluarga', statusPenyaluran: 'belum' },
-      { id: 305, nama: 'Dimas Saputra', kelas: 'Kelas 5', jenis: 'MBG', nomor: 'MBG-SDNP-048', ket: 'Paket Makan Bergizi Harian', statusPenyaluran: 'tersalurkan' }
+      { id: 1, nama: 'Ahmad Fauzi', kelas: 'Kelas 1', jenis: 'MBG', nomor: 'MBG-SDNP-001', ket: 'Paket Gizi Harian', tersalurkan: true },
+      { id: 2, nama: 'Siti Nurhaliza', kelas: 'Kelas 6', jenis: 'KIP', nomor: 'KIP-3201884920', ket: 'Tahap 1 Aktif', tersalurkan: true },
+      { id: 3, nama: 'Rizky Pratama', kelas: 'Kelas 6', jenis: 'Bansos', nomor: 'KKS-6019283746', ket: 'PKH / BPNT Terdata', tersalurkan: false }
     ];
     safeStorageSet(STORAGE_KEYS.bansos, defaults);
+  }
+
+  function canModifyBansosItem(userObj, item) {
+    if (!userObj || !item) return false;
+    const perms = getPermissions(userObj);
+    if (perms.canManageBansosFull) return true;
+    if (perms.canAddBansosClass) {
+      return item.kelas === (userObj.kelas || 'Kelas 1');
+    }
+    return false;
   }
 
   window.simpanDataBansos = function() {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
     if (!perms.canAddBansos) {
-      alert('Hanya Admin Utama atau Wali Kelas yang dapat menambahkan data penerima KIP, MBG, dan Bansos.');
+      alert('Hanya Admin Utama atau Wali Kelas (untuk kelas yang diwakili) yang dapat menambahkan data penerima KIP, MBG & Bansos.');
       return;
     }
 
     const nama = byId('bansosNama').value.trim();
     const kelas = perms.wali && sess.kelas ? sess.kelas : byId('bansosKelas').value;
     const jenis = byId('bansosJenis').value;
-    const nomor = byId('bansosNomor').value.trim();
-    const ket = byId('bansosKet').value.trim();
-
+    const nomor = byId('bansosNomor').value.trim() || '-';
+    const ket = byId('bansosKet').value.trim() || 'Terdaftar';
     if (!nama) {
-      alert('Nama siswa wajib diisi.');
+      alert('Isi nama siswa terlebih dahulu.');
       return;
     }
-
     const list = safeStorageGet(STORAGE_KEYS.bansos, []);
-    const itemBaru = {
-      id: Date.now(),
-      nama,
-      kelas,
-      jenis,
-      nomor: nomor || '-',
-      ket: ket || 'Terdaftar Aktif',
-      statusPenyaluran: 'belum'
-    };
+    const itemBaru = { id: Date.now(), nama, kelas, jenis, nomor, ket, tersalurkan: false };
     list.unshift(itemBaru);
     safeStorageSet(STORAGE_KEYS.bansos, list);
-    kirimKeAppsScript('simpanDataBansos', itemBaru);
-
+    kirimKeAppsScript('simpanBansosKipMbg', itemBaru);
     byId('bansosNama').value = '';
     byId('bansosNomor').value = '';
     byId('bansosKet').value = '';
     renderBansos(sess);
   };
 
-  window.ubahStatusPenyaluranBansos = function(id) {
+  window.toggleStatusBansos = function(id) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
-    if (!perms.canManageBansosFull) {
-      alert('Hanya Admin Utama yang dapat mengubah atau memverifikasi status penyaluran.');
+    const list = safeStorageGet(STORAGE_KEYS.bansos, []);
+    const item = list.find(x => Number(x.id) === Number(id));
+    if (!item || !canModifyBansosItem(sess, item)) {
+      alert('Anda tidak memiliki izin mengubah status program pada kelas ini.');
       return;
     }
-
-    const list = safeStorageGet(STORAGE_KEYS.bansos, []);
-    const idx = list.findIndex(x => Number(x.id) === Number(id));
-    if (idx === -1) return;
-
-    list[idx].statusPenyaluran = list[idx].statusPenyaluran === 'tersalurkan' ? 'belum' : 'tersalurkan';
+    item.tersalurkan = !item.tersalurkan;
     safeStorageSet(STORAGE_KEYS.bansos, list);
-    kirimKeAppsScript('simpanDataBansos', list);
+    kirimKeAppsScript('updateStatusBansos', item);
     renderBansos(sess);
   };
 
-  window.hapusDataBansos = function(id) {
+  window.hapusBansos = function(id) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
-    if (!perms.canManageBansosFull) {
-      alert('Hanya Admin Utama yang dapat menghapus data penerima.');
+    const list = safeStorageGet(STORAGE_KEYS.bansos, []);
+    const item = list.find(x => Number(x.id) === Number(id));
+    if (!item || !canModifyBansosItem(sess, item)) {
+      alert('Anda tidak memiliki izin menghapus data program pada kelas ini.');
       return;
     }
-
-    const next = safeStorageGet(STORAGE_KEYS.bansos, []).filter(x => Number(x.id) !== Number(id));
+    const next = list.filter(x => Number(x.id) !== Number(id));
     safeStorageSet(STORAGE_KEYS.bansos, next);
-    kirimKeAppsScript('simpanDataBansos', next);
+    kirimKeAppsScript('simpanBansosKipMbg', next);
     renderBansos(sess);
   };
 
   function renderBansos(userObj) {
     const sess = userObj || safeStorageGet(STORAGE_KEYS.session, {});
     const perms = getPermissions(sess);
-    const hakInfo = byId('bansosHakAksesInfo');
-    const formBox = byId('bansosFormInputBox');
-    const kelasSel = byId('bansosKelas');
-    const cardsBox = byId('bansosRekapCards');
+    const cardsEl = byId('bansosRekapCards');
     const tbody = byId('tbodyRekapBansosFiltered');
+    const infoEl = byId('bansosHakAksesInfo');
+    const formBox = byId('bansosFormInputBox');
     const thAksi = byId('thBansosAksi');
-    const infoEl = byId('infoRekapBansos');
+    const infoRekap = byId('infoRekapBansos');
     const subCetak = byId('subJudulCetakBansos');
+    const kelasInp = byId('bansosKelas');
     const filterKelasBns = byId('filterKelasBansos');
 
-    if (hakInfo) {
+    let allList = safeStorageGet(STORAGE_KEYS.bansos, []);
+    if (!Array.isArray(allList)) allList = [];
+
+    if (sess && sess.role === 'Siswa' && sess.kelas) {
+      allList = allList.filter(x => x.kelas === sess.kelas);
+    }
+
+    if (infoEl) {
       if (perms.canManageBansosFull) {
-        hakInfo.innerHTML = '<strong>Kontrol Penuh Admin Utama:</strong> Tambah penerima, ubah status penyaluran (Tersalurkan / Belum), dan hapus data KIP, MBG, serta Bansos seluruh siswa.';
+        infoEl.innerHTML = '<strong>Kontrol Penuh Admin Utama:</strong> Kelola, ubah status penyaluran, dan hapus seluruh data penerima KIP, MBG, dan Bansos.';
       } else if (perms.canAddBansosClass) {
-        hakInfo.innerHTML = '<strong>Akses Wali Kelas (' + escapeHtml(sess.kelas || 'Kelas 1') + '):</strong> Anda dapat menambahkan dan melihat penerima KIP, MBG, dan Bansos pada kelas yang Anda ampu.';
-      } else if (sess.role === 'Siswa') {
-        hakInfo.innerHTML = '<strong>Akses Siswa:</strong> Menampilkan data status penerima KIP, MBG, dan Bansos atas nama Anda.';
+        infoEl.innerHTML = '<strong>Akses Wali Kelas (' + escapeHtml(sess.kelas || 'Kelas 1') + '):</strong> Tambah, ubah status penyaluran, dan hapus data penerima KIP, MBG &amp; Bansos khusus untuk siswa ' + escapeHtml(sess.kelas || 'Kelas 1') + '.';
+      } else if (sess && sess.role === 'Siswa') {
+        infoEl.innerHTML = '<strong>Akses Siswa (' + escapeHtml(sess.kelas || 'Kelas 1') + '):</strong> Hanya dapat melihat rekap penerima program pada kelas Anda.';
       } else {
-        hakInfo.innerHTML = '<strong>Akses Lihat Saja:</strong> Menampilkan rekap penerima KIP, MBG, dan Bansos SDN PANCAWATI.';
+        infoEl.innerHTML = '<strong>Mode Pantau:</strong> Hanya Admin Utama dan Wali Kelas (untuk kelasnya) yang dapat menambah atau mengubah data penerima.';
       }
     }
 
     if (formBox) {
       formBox.style.display = perms.canAddBansos ? 'block' : 'none';
     }
-    if (kelasSel) {
+    if (kelasInp) {
       if (perms.wali && sess.kelas) {
-        kelasSel.value = sess.kelas;
-        kelasSel.disabled = true;
+        kelasInp.value = sess.kelas;
+        kelasInp.disabled = true;
       } else {
-        kelasSel.disabled = false;
+        kelasInp.disabled = false;
       }
     }
     if (filterKelasBns) {
-      if (perms.wali && sess.kelas) {
+      if (sess && sess.role === 'Siswa' && sess.kelas) {
         filterKelasBns.value = sess.kelas;
         filterKelasBns.disabled = true;
       } else {
         filterKelasBns.disabled = false;
       }
     }
-    if (thAksi) {
-      thAksi.style.display = perms.canManageBansosFull ? '' : 'none';
-    }
+    if (thAksi) thAksi.style.display = perms.canAddBansos ? '' : 'none';
 
-    let baseList = safeStorageGet(STORAGE_KEYS.bansos, []);
-    if (!Array.isArray(baseList)) baseList = [];
-    if (perms.wali && sess.kelas) {
-      baseList = baseList.filter(x => x.kelas === sess.kelas);
-    } else if (sess.role === 'Siswa') {
-      baseList = baseList.filter(x => x.nama.toLowerCase() === String(sess.username || '').toLowerCase());
-    }
+    const jmlKIP = allList.filter(x => x.jenis === 'KIP').length;
+    const jmlMBG = allList.filter(x => x.jenis === 'MBG').length;
+    const jmlBansos = allList.filter(x => x.jenis === 'Bansos').length;
 
-    if (cardsBox) {
-      const kipCount = baseList.filter(x => x.jenis === 'KIP').length;
-      const mbgCount = baseList.filter(x => x.jenis === 'MBG').length;
-      const bansosCount = baseList.filter(x => x.jenis === 'Bansos').length;
-      cardsBox.innerHTML = `
-        <div class="pw-card" style="margin:0;background:#eff6ff;">
-          <div style="font-size:0.78rem;font-weight:700;color:var(--pw-primary);">PENERIMA KIP</div>
-          <div style="font-size:1.3rem;font-weight:800;">${kipCount} Siswa</div>
-        </div>
-        <div class="pw-card" style="margin:0;background:#f0fdfa;">
-          <div style="font-size:0.78rem;font-weight:700;color:var(--pw-accent);">PENERIMA MBG</div>
-          <div style="font-size:1.3rem;font-weight:800;">${mbgCount} Siswa</div>
-        </div>
-        <div class="pw-card" style="margin:0;background:#fef3c7;">
-          <div style="font-size:0.78rem;font-weight:700;color:#92400e;">PENERIMA BANSOS</div>
-          <div style="font-size:1.3rem;font-weight:800;">${bansosCount} Siswa</div>
-        </div>
+    if (cardsEl) {
+      cardsEl.innerHTML = `
+        <div class="pw-card" style="margin:0;"><div style="font-size:0.78rem;color:var(--pw-muted);font-weight:700;">PENERIMA KIP</div><div style="font-size:1.3rem;font-weight:800;color:var(--pw-primary);">${jmlKIP} Siswa</div></div>
+        <div class="pw-card" style="margin:0;"><div style="font-size:0.78rem;color:var(--pw-muted);font-weight:700;">PENERIMA MBG</div><div style="font-size:1.3rem;font-weight:800;color:var(--pw-accent);">${jmlMBG} Siswa</div></div>
+        <div class="pw-card" style="margin:0;"><div style="font-size:0.78rem;color:var(--pw-muted);font-weight:700;">BANSOS LAINNYA</div><div style="font-size:1.3rem;font-weight:800;color:#7c3aed;">${jmlBansos} Siswa</div></div>
       `;
     }
+
+    if (!tbody) return;
 
     const q = normText(byId('cariBansos')?.value);
     const jenisFilter = normText(byId('filterJenisBansos')?.value);
     const kelasFilter = normText(byId('filterKelasBansos')?.value);
     const statusFilter = normText(byId('filterStatusBansos')?.value);
 
-    const filtered = baseList.filter(item => {
+    const filtered = allList.filter(item => {
       const matchQ = !q ||
         normText(item.nama).includes(q) ||
         normText(item.nomor).includes(q) ||
         normText(item.ket).includes(q);
       const matchJenis = !jenisFilter || normText(item.jenis) === jenisFilter;
       const matchKelas = !kelasFilter || normText(item.kelas) === kelasFilter;
-      const stNorm = item.statusPenyaluran === 'tersalurkan' ? 'tersalurkan' : 'belum';
-      const matchStatus = !statusFilter || stNorm === statusFilter;
+      const matchStatus = !statusFilter ||
+        (statusFilter === 'tersalurkan' && Boolean(item.tersalurkan)) ||
+        (statusFilter === 'belum' && !item.tersalurkan);
       return matchQ && matchJenis && matchKelas && matchStatus;
     });
 
-    if (infoEl) {
-      infoEl.textContent = `Menampilkan ${filtered.length} dari ${baseList.length} data penerima`;
+    if (infoRekap) {
+      infoRekap.textContent = `Menampilkan ${filtered.length} dari ${allList.length} data penerima`;
     }
     if (subCetak) {
       const activeFilters = [
         q ? `Cari: "${byId('cariBansos').value.trim()}"` : '',
         jenisFilter ? `Program: ${byId('filterJenisBansos').value}` : '',
         kelasFilter ? `Kelas: ${byId('filterKelasBansos').value}` : '',
-        statusFilter ? `Status: ${byId('filterStatusBansos').value}` : ''
+        statusFilter ? `Status: ${byId('filterStatusBansos').options[byId('filterStatusBansos').selectedIndex].text}` : ''
       ].filter(Boolean).join(' | ');
       subCetak.textContent = `Dicetak: ${new Date().toLocaleString('id-ID')} | Jumlah data: ${filtered.length}${activeFilters ? ' | Filter: ' + activeFilters : ''}`;
     }
 
-    if (!tbody) return;
     if (filtered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="' + (perms.canManageBansosFull ? 8 : 7) + '" style="text-align:center;color:var(--pw-muted);">Tidak ada data penerima program yang sesuai dengan filter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="' + (perms.canAddBansos ? 8 : 7) + '" style="text-align:center;color:var(--pw-muted);">Belum ada data penerima program yang sesuai dengan filter.</td></tr>';
       return;
     }
 
-    tbody.innerHTML = filtered.map((item, idx) => {
-      const isTersalurkan = item.statusPenyaluran === 'tersalurkan';
+    tbody.innerHTML = filtered.map((x, idx) => {
+      const editable = canModifyBansosItem(sess, x);
       return `
         <tr>
           <td>${idx + 1}</td>
-          <td><strong>${escapeHtml(item.nama)}</strong></td>
-          <td>${escapeHtml(item.kelas)}</td>
-          <td><span class="pw-pill pw-pill-pg">${escapeHtml(item.jenis)}</span></td>
-          <td>${escapeHtml(item.nomor || '-')}</td>
-          <td>${escapeHtml(item.ket || '-')}</td>
-          <td><span class="pw-pill ${isTersalurkan ? 'pw-pill-esai' : 'pw-pill-role'}">${isTersalurkan ? 'Tersalurkan' : 'Proses / Belum'}</span></td>
-          ${perms.canManageBansosFull ? `
+          <td><strong>${escapeHtml(x.nama)}</strong></td>
+          <td>${escapeHtml(x.kelas)}</td>
+          <td><span class="pw-pill pw-pill-pg">${escapeHtml(x.jenis)}</span></td>
+          <td>${escapeHtml(x.nomor)}</td>
+          <td>${escapeHtml(x.ket)}</td>
+          <td>${x.tersalurkan ? '<span class="pw-pill pw-pill-esai">Tersalurkan</span>' : '<span class="pw-pill" style="background:#fef3c7;color:#92400e;">Proses</span>'}</td>
+          ${perms.canAddBansos ? `
             <td class="pw-no-print">
-              <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" onclick="ubahStatusPenyaluranBansos(${item.id})">Ubah Status</button>
-              <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusDataBansos(${item.id})">Hapus</button>
+              ${editable ? `
+                <button type="button" class="pw-btn pw-btn-outline pw-btn-sm" onclick="toggleStatusBansos(${x.id})">Ubah Status</button>
+                <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusBansos(${x.id})">Hapus</button>
+              ` : '<span style="font-size:0.76rem;color:var(--pw-muted);">Terkunci</span>'}
             </td>
           ` : ''}
         </tr>
@@ -6854,105 +6868,179 @@
 
   window.resetFilterBansos = function() {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    const perms = getPermissions(sess);
     if (byId('cariBansos')) byId('cariBansos').value = '';
     if (byId('filterJenisBansos')) byId('filterJenisBansos').value = '';
-    if (byId('filterKelasBansos') && !(perms.wali && sess.kelas)) byId('filterKelasBansos').value = '';
+    if (byId('filterKelasBansos') && !(sess && sess.role === 'Siswa' && sess.kelas)) byId('filterKelasBansos').value = '';
     if (byId('filterStatusBansos')) byId('filterStatusBansos').value = '';
     renderBansos(sess);
   };
 
-  // --- CETAK REKAP MODUL ---
-  window.cetakRekapModul = function(modul) {
-    const mapId = {
-      absensi: 'areaCetakAbsensi',
-      warga: 'areaCetakWarga',
-      bansos: 'areaCetakBansos'
+  // --- CETAK REKAP MODUL (ABSENSI, WARGA & PIKET, BANSOS) ---
+  window.cetakRekapModul = function(modulKey) {
+    const mapAreas = {
+      absensi: byId('areaCetakAbsensi'),
+      warga: byId('areaCetakWarga'),
+      bansos: byId('areaCetakBansos')
     };
-    const targetId = mapId[modul];
-    const targetEl = targetId ? byId(targetId) : null;
-    if (!targetEl) return;
+    const targetArea = mapAreas[modulKey];
+    if (!targetArea) {
+      window.print();
+      return;
+    }
 
-    document.querySelectorAll('.pw-printable-active').forEach(el => el.classList.remove('pw-printable-active'));
-    targetEl.classList.add('pw-printable-active');
+    document.querySelectorAll('.pw-printable-active').forEach(el => {
+      el.classList.remove('pw-printable-active');
+    });
+    targetArea.classList.add('pw-printable-active');
 
-    const cleanup = () => {
-      targetEl.classList.remove('pw-printable-active');
+    let cleaned = false;
+    const cleanup = function() {
+      if (cleaned) return;
+      cleaned = true;
+      targetArea.classList.remove('pw-printable-active');
       window.removeEventListener('afterprint', cleanup);
     };
+
     window.addEventListener('afterprint', cleanup);
     window.print();
     setTimeout(cleanup, 1200);
   };
 
-  // --- 11. KONFIGURASI ADMIN & SINKRONISASI ---
+  // --- 10 & 11. ADMIN & SINKRONISASI ---
   window.simpanKonfigurasiAdmin = function() {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    if (!isPrimaryAdmin(sess)) {
-      alert('Hanya Admin Utama yang dapat menyimpan konfigurasi ini.');
+    if (!getPermissions(sess).canViewAdminPanel) {
+      alert('Hanya Admin Utama yang dapat mengubah pengaturan admin.');
       return;
     }
 
-    const url = (byId('adminWebAppUrl')?.value || '').trim();
-    const clientId = (byId('adminGoogleClientId')?.value || '').trim();
+    const clientIdVal = (byId('adminGoogleClientId').value || '').trim() || DEFAULT_GOOGLE_CLIENT_ID;
+    const url = (byId('adminWebAppUrl').value || '').trim();
+    if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/i.test(url)) {
+      alert('URL Web App harus berformat https://script.google.com/macros/s/.../exec');
+      return;
+    }
 
-    if (url) localStorage.setItem(STORAGE_KEYS.webapp, url);
-    else localStorage.removeItem(STORAGE_KEYS.webapp);
-
-    if (clientId) localStorage.setItem(STORAGE_KEYS.googleClientId, clientId);
-    else localStorage.removeItem(STORAGE_KEYS.googleClientId);
-
+    safeStorageSet(STORAGE_KEYS.googleClientId, clientIdVal);
+    safeStorageSet(STORAGE_KEYS.webapp, url);
     initGoogleIdentityServices();
     renderDetailAkun(sess);
+    const statusAdmin = byId('statusSinkronAdmin');
+    if (statusAdmin) {
+      statusAdmin.textContent = 'Pengaturan Admin (Google Client ID & URL Web App) tersimpan pada ' + new Date().toLocaleTimeString('id-ID') + '.';
+    }
     alert('Pengaturan Admin (Google OAuth Client ID & URL Web App) berhasil disimpan!');
+  };
+
+  window.sinkronkanSemuaKeAppsScript = async function() {
+    const sess = safeStorageGet(STORAGE_KEYS.session, {});
+    const statusAkun = byId('statusSinkronAkun');
+    const statusAdmin = byId('statusSinkronAdmin');
+
+    const snapshot = {
+      session: sess,
+      absensi: safeStorageGet(STORAGE_KEYS.absensi, []),
+      warga: safeStorageGet(STORAGE_KEYS.warga, []),
+      mading: safeStorageGet(STORAGE_KEYS.mading, []),
+      paket: getAllPaketList(),
+      hasil: safeStorageGet(STORAGE_KEYS.hasil, []),
+      ekskul: safeStorageGet(STORAGE_KEYS.ekskul, []),
+      ekskulCatatan: safeStorageGet(STORAGE_KEYS.ekskulCatatan, []),
+      bansos: safeStorageGet(STORAGE_KEYS.bansos, []),
+      perpusBuku: safeStorageGet(STORAGE_KEYS.perpusBuku, []),
+      perpusLog: safeStorageGet(STORAGE_KEYS.perpusLog, []),
+      pengumuman: safeStorageGet(STORAGE_KEYS.pengumuman, []),
+      belajar: safeStorageGet(STORAGE_KEYS.belajar, [])
+    };
+
+    const res = await kirimKeAppsScriptAsync('sinkronSemua', snapshot, { queueOnFail: true });
+    await window.prosesAntreanSinkronAsync(false);
+
+    const msg = res.ok
+      ? ('Sinkronisasi berhasil (' + res.mode + ') pada ' + new Date().toLocaleTimeString('id-ID') + '.')
+      : 'Data tersimpan di antrean perangkat & siap dikirim saat URL Web App / koneksi tersedia.';
+    if (statusAkun) statusAkun.textContent = msg;
+    if (statusAdmin) statusAdmin.textContent = msg;
+    alert(msg);
   };
 
   window.tambahAkunStaf = async function() {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    if (!isPrimaryAdmin(sess)) {
-      alert('Hanya Admin Utama yang dapat mengelola akun staf & guru.');
-      return;
-    }
+    if (!getPermissions(sess).canViewAdminPanel) return;
+
     const nama = byId('staffNamaInput').value.trim();
-    const user = byId('staffUserInput').value.trim();
-    const pass = byId('staffPassInput').value.trim();
+    const username = byId('staffUserInput').value.trim();
+    const password = byId('staffPassInput').value.trim();
     const role = byId('staffRoleInput').value;
     const kelas = byId('staffKelasInput').value;
 
-    if (!nama || !user || !pass) {
+    if (!nama || !username || !password) {
       alert('Lengkapi Nama, Username/Email, dan Kata Sandi akun staf/guru.');
       return;
     }
-    if (pass.length < 4) {
-      alert('Kata sandi minimal 4 karakter.');
+    if (!isValidUsernameOrEmail(username)) {
+      alert('Format Username atau Email akun staf/guru tidak valid.');
+      return;
+    }
+    if (password.length < 4) {
+      alert('Kata sandi akun staf/guru minimal 4 karakter.');
       return;
     }
 
-    const passwordHash = await hashKataSandiSHA256(pass);
+    const passwordHash = await hashKataSandiSHA256(password);
     const list = safeStorageGet(STORAGE_KEYS.staffAccounts, []);
-    list.unshift({
-      id: Date.now(),
-      nama: nama,
-      username: user,
-      email: user.includes('@') ? user.toLowerCase() : '',
-      passwordHash: passwordHash,
-      role: role,
-      kelas: role === 'Wali Kelas' ? kelas : 'Umum'
-    });
+    const emailVal = username.includes('@') ? username.toLowerCase() : (username.toLowerCase() + '@sdnpancawati.sch.id');
+    const existingIdx = list.findIndex(st => st.username.toLowerCase() === username.toLowerCase());
+
+    if (existingIdx !== -1) {
+      list[existingIdx].nama = nama;
+      list[existingIdx].email = emailVal;
+      list[existingIdx].passwordHash = passwordHash;
+      delete list[existingIdx].password;
+      list[existingIdx].role = role;
+      list[existingIdx].kelas = kelas;
+    } else {
+      list.unshift({
+        id: Date.now(),
+        nama,
+        username,
+        email: emailVal,
+        passwordHash,
+        role,
+        kelas
+      });
+    }
+
     safeStorageSet(STORAGE_KEYS.staffAccounts, list);
+
+    const wargaList = safeStorageGet(STORAGE_KEYS.warga, []);
+    if (!wargaList.some(w => w.nama.toLowerCase() === nama.toLowerCase())) {
+      wargaList.unshift({
+        id: Date.now() + 1,
+        nama: nama,
+        email: emailVal,
+        kategori: role,
+        kelas: role === 'Wali Kelas' ? kelas : 'Staf / Umum',
+        hariPiket: 'Senin',
+        tugasPiket: role === 'Wali Kelas' ? ('Pendampingan ' + kelas) : 'Tugas Kedinasan',
+        absensiTerakhir: '-'
+      });
+      safeStorageSet(STORAGE_KEYS.warga, wargaList);
+    }
 
     byId('staffNamaInput').value = '';
     byId('staffUserInput').value = '';
     byId('staffPassInput').value = '';
     renderAkunStafTerdaftar();
-    alert('Akun staf/guru berhasil ditambahkan dengan hash SHA-256!');
+    renderWargaDanPiket(sess);
+    alert('Akun staf/guru "' + nama + '" (' + role + ') berhasil disimpan dengan hash SHA-256.');
   };
 
   window.hapusAkunStaf = function(id) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    if (!isPrimaryAdmin(sess)) return;
-    const list = safeStorageGet(STORAGE_KEYS.staffAccounts, []).filter(x => Number(x.id) !== Number(id));
-    safeStorageSet(STORAGE_KEYS.staffAccounts, list);
+    if (!getPermissions(sess).canViewAdminPanel) return;
+    const next = safeStorageGet(STORAGE_KEYS.staffAccounts, []).filter(st => Number(st.id) !== Number(id));
+    safeStorageSet(STORAGE_KEYS.staffAccounts, next);
     renderAkunStafTerdaftar();
   };
 
@@ -6967,7 +7055,7 @@
     box.innerHTML = list.map(st => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:#ffffff;border:1px solid var(--pw-border);border-radius:8px;padding:6px 10px;margin-top:6px;font-size:0.8rem;">
         <div>
-          <strong>${escapeHtml(st.nama)}</strong> (${escapeHtml(st.username)}) — <span class="pw-pill pw-pill-role">${escapeHtml(st.role)}${st.role === 'Wali Kelas' ? ' • ' + escapeHtml(st.kelas) : ''}</span>
+          <strong>${escapeHtml(st.nama)}</strong> (${escapeHtml(st.username)}) — <span class="pw-pill pw-pill-role">${escapeHtml(st.role)}</span> ${st.role === 'Wali Kelas' ? '• <strong>' + escapeHtml(st.kelas) + '</strong>' : ''}
         </div>
         <button type="button" class="pw-btn pw-btn-danger pw-btn-sm" onclick="hapusAkunStaf(${st.id})">Hapus</button>
       </div>
@@ -6976,12 +7064,9 @@
 
   window.tambahIzinAbsensiGuruStaf = function() {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    if (!isPrimaryAdmin(sess)) return;
-    const val = (byId('adminGrantAbsensiInput')?.value || '').trim();
-    if (!val) {
-      alert('Masukkan nama atau email guru/staf yang akan diberi wewenang.');
-      return;
-    }
+    if (!getPermissions(sess).canViewAdminPanel) return;
+    const val = byId('adminGrantAbsensiInput').value.trim();
+    if (!val) return;
     const grants = safeStorageGet(STORAGE_KEYS.absensiGrants, []);
     if (!grants.some(g => g.toLowerCase() === val.toLowerCase())) {
       grants.push(val);
@@ -6991,11 +7076,10 @@
     renderAdminGrantAbsensiList();
   };
 
-  window.hapusIzinAbsensiGuruStaf = function(idx) {
+  window.cabutIzinAbsensiGuruStaf = function(targetVal) {
     const sess = safeStorageGet(STORAGE_KEYS.session, {});
-    if (!isPrimaryAdmin(sess)) return;
-    const grants = safeStorageGet(STORAGE_KEYS.absensiGrants, []);
-    grants.splice(idx, 1);
+    if (!getPermissions(sess).canViewAdminPanel) return;
+    const grants = safeStorageGet(STORAGE_KEYS.absensiGrants, []).filter(g => g !== targetVal);
     safeStorageSet(STORAGE_KEYS.absensiGrants, grants);
     renderAdminGrantAbsensiList();
   };
@@ -7005,102 +7089,59 @@
     if (!box) return;
     const grants = safeStorageGet(STORAGE_KEYS.absensiGrants, []);
     if (grants.length === 0) {
-      box.innerHTML = '<span style="font-size:0.78rem;color:var(--pw-muted);">Belum ada guru/staf khusus yang diberi wewenang absensi penuh.</span>';
+      box.innerHTML = '<span style="font-size:0.78rem;color:var(--pw-muted);">Belum ada guru/staf tambahan dengan wewenang absensi penuh.</span>';
       return;
     }
-    box.innerHTML = grants.map((g, i) => `
-      <span style="display:inline-flex;align-items:center;gap:6px;background:#ffffff;border:1px solid #93c5fd;border-radius:8px;padding:4px 8px;font-size:0.8rem;">
+    box.innerHTML = grants.map(g => `
+      <span style="display:inline-flex;align-items:center;gap:6px;background:#ffffff;border:1px solid var(--pw-border);border-radius:8px;padding:4px 8px;font-size:0.78rem;">
         ${escapeHtml(g)}
-        <button type="button" style="border:none;background:none;color:var(--pw-danger);font-weight:800;cursor:pointer;" onclick="hapusIzinAbsensiGuruStaf(${i})">&#10005;</button>
+        <button type="button" style="border:none;background:none;color:var(--pw-danger);font-weight:800;cursor:pointer;" onclick="cabutIzinAbsensiGuruStaf('${escapeHtml(g)}')">&#10005;</button>
       </span>
     `).join('');
   }
 
-  window.sinkronkanSemuaKeAppsScript = async function() {
-    const webAppUrl = (localStorage.getItem(STORAGE_KEYS.webapp) || '').trim();
-    const statusAkun = byId('statusSinkronAkun');
-    const statusAdmin = byId('statusSinkronAdmin');
-
-    if (!webAppUrl) {
-      alert('Isi URL Web App Google Apps Script di Panel Admin terlebih dahulu.');
-      return;
-    }
-
-    const payload = {
-      paket: getPaketList(),
-      hasil: safeStorageGet(STORAGE_KEYS.hasil, []),
-      absensi: safeStorageGet(STORAGE_KEYS.absensi, []),
-      warga: safeStorageGet(STORAGE_KEYS.warga, []),
-      mading: safeStorageGet(STORAGE_KEYS.mading, []),
-      ekskul: safeStorageGet(STORAGE_KEYS.ekskul, []),
-      ekskulCatatan: safeStorageGet(STORAGE_KEYS.ekskulCatatan, []),
-      bansos: safeStorageGet(STORAGE_KEYS.bansos, []),
-      perpusBuku: safeStorageGet(STORAGE_KEYS.perpusBuku, []),
-      perpusLog: safeStorageGet(STORAGE_KEYS.perpusLog, []),
-      pengumuman: safeStorageGet(STORAGE_KEYS.pengumuman, []),
-      siswaTerdaftar: safeStorageGet(STORAGE_KEYS.students, []).map(s => ({
-        id: s.id, nama: s.nama, kelas: s.kelas, nisn: s.nisn, username: s.username, terdaftarPada: s.terdaftarPada
-      }))
-    };
-
-    if (statusAkun) statusAkun.textContent = 'Menyinkronkan seluruh modul ke Google Apps Script...';
-    if (statusAdmin) statusAdmin.textContent = 'Menyinkronkan seluruh modul ke Google Apps Script...';
-
-    const res = await kirimKeAppsScriptAsync('sinkronSemua', payload, { queueOnFail: true });
-    await prosesAntreanSinkronAsync(false);
-
-    const msg = res.ok
-      ? 'Sinkronisasi berhasil (' + res.mode + ') pada ' + new Date().toLocaleTimeString('id-ID')
-      : 'Disimpan ke antrean offline dan akan dikirim otomatis saat koneksi stabil.';
-    if (statusAkun) statusAkun.textContent = msg;
-    if (statusAdmin) statusAdmin.textContent = msg;
-    alert(msg);
-  };
-
   function updateDashboardStats() {
-    const paketList = getPaketList();
+    const paketList = getAllPaketList();
     const totalSoal = paketList.reduce((acc, p) => acc + (Array.isArray(p.soal) ? p.soal.length : 0), 0);
-    const books = safeStorageGet(STORAGE_KEYS.perpusBuku, []);
-    const mading = safeStorageGet(STORAGE_KEYS.mading, []);
-    const hasil = safeStorageGet(STORAGE_KEYS.hasil, []);
-    if (byId('statTotalSoal')) byId('statTotalSoal').textContent = totalSoal + ' Soal (' + paketList.length + ' Paket)';
-    if (byId('statTotalBuku')) byId('statTotalBuku').textContent = books.length + ' Buku';
-    if (byId('statTotalFoto')) byId('statTotalFoto').textContent = mading.length + ' Foto';
-    if (byId('statTotalHasil')) byId('statTotalHasil').textContent = hasil.length + ' Setoran';
+    const totalBuku = safeStorageGet(STORAGE_KEYS.perpusBuku, []).length;
+    const totalFoto = safeStorageGet(STORAGE_KEYS.mading, []).length;
+    const totalHasil = safeStorageGet(STORAGE_KEYS.hasil, []).length;
+
+    if (byId('statTotalSoal')) byId('statTotalSoal').textContent = totalSoal + ' Soal';
+    if (byId('statTotalBuku')) byId('statTotalBuku').textContent = totalBuku + ' Buku';
+    if (byId('statTotalFoto')) byId('statTotalFoto').textContent = totalFoto + ' Foto';
+    if (byId('statTotalHasil')) byId('statTotalHasil').textContent = totalHasil + ' Setoran';
   }
 
   function escapeHtml(str) {
-    return String(str || '')
+    return String(str ?? '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
-  async function initApp() {
+  document.addEventListener('DOMContentLoaded', async function() {
     bindNavigationEvents();
-    window.__pwSyncLoginKelasVisibility();
-
     await initDefaultStaffAccounts();
     await migrasiAkunKeHashSHA256();
     initDefaultWarga();
-    initDefaultBansos();
     initDefaultPerpustakaan();
+    initDefaultBansos();
 
-    try {
-      const savedUrl = localStorage.getItem(STORAGE_KEYS.webapp) || '';
-      if (byId('adminWebAppUrl')) byId('adminWebAppUrl').value = savedUrl;
-      const savedClientId = getConfiguredGoogleClientId();
-      if (byId('adminGoogleClientId')) byId('adminGoogleClientId').value = savedClientId;
-    } catch (e) {}
+    const savedWebAppUrl = (localStorage.getItem(STORAGE_KEYS.webapp) || '').trim();
+    if (byId('adminWebAppUrl') && savedWebAppUrl) {
+      byId('adminWebAppUrl').value = savedWebAppUrl;
+    }
+    if (byId('adminGoogleClientId')) {
+      byId('adminGoogleClientId').value = getConfiguredGoogleClientId();
+    }
 
-    let gsiTries = 0;
-    const gsiPoll = setInterval(function() {
-      gsiTries++;
-      if (initGoogleIdentityServices() || gsiTries > 20) {
-        clearInterval(gsiPoll);
-      }
-    }, 400);
+    initPaketEditor();
+    renderTabelHasil();
+    updateDashboardStats();
+    window.__pwSyncLoginKelasVisibility();
 
     const savedSession = safeStorageGet(STORAGE_KEYS.session, null);
     if (savedSession && savedSession.username) {
@@ -7109,20 +7150,9 @@
       terapkanStatusLogin(false, null);
     }
 
-    const paketList = initDefaultPaketUN();
-    muatPaketKeEditor(paketList[0].id);
-    refreshDropdownPaket(paketList[0].id);
-    renderTabelHasil();
-    updateDashboardStats();
-    updateQueueButtonLabel();
-    renderSyncMetaSummary();
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initApp);
-  } else {
-    initApp();
-  }
+    initGoogleIdentityServices();
+    setTimeout(initGoogleIdentityServices, 1200);
+  });
 })();
 </script>
 </body>
