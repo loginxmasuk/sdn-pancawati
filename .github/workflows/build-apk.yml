@@ -34,6 +34,11 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Generate App Icon (Logo)
+        run: |
+          npm install @capacitor/assets --save-dev
+          npx capacitor-assets generate --android
+
       - name: Tambahkan Izin Android (Internet, Kamera, Galeri) & Konfigurasi WebView
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
